@@ -184,8 +184,24 @@ const brickVariants: Variants = {
   },
 };
 
-// --- КОМПОНЕНТ АВАТАРА ГОСТЯ (CSS МАГИЯ КРОПА ЛИЦА) ---
-function FaceBubble({ clusterId, cluster, photos, isSelected, onClick }: { clusterId?: string, cluster: GuestCluster, photos: MatchedPhoto[], isSelected: boolean, onClick: () => void }) {
+// --- КОМПОНЕНТ АВАТАРА ГОСТЯ (LUXURY PORTRAIT MEDALLION) ---
+function FaceBubble({
+  clusterId,
+  cluster,
+  photos,
+  isSelected,
+  onClick,
+  size = 'md',
+  showCount = false,
+}: {
+  clusterId?: string;
+  cluster: GuestCluster;
+  photos: MatchedPhoto[];
+  isSelected: boolean;
+  onClick: () => void;
+  size?: 'sm' | 'md' | 'lg';
+  showCount?: boolean;
+}) {
   const photo = photos.find(p => p.filename === cluster.avatar_filename) || (clusterId ? photos.find(p => p.cluster_ids?.includes(clusterId)) : undefined);
   if (!photo) return null;
 
@@ -193,51 +209,75 @@ function FaceBubble({ clusterId, cluster, photos, isSelected, onClick }: { clust
   const faceWidth = x2 - x1;
   const faceHeight = y2 - y1;
   
-  // 1. Смещаем центр лица чуть выше (0.4 вместо 0.5), чтобы глаза были по центру, а не нос
+  // 1. Идеальный студийный центр лица (глаза чуть выше середины, подбородок и прическа в кадре)
   const cx = x1 + faceWidth / 2;
-  const cy = y1 + faceHeight * 0.4;
+  const cy = y1 + faceHeight * 0.44;
   
-  // 2. Коэффициент запаса (1.8 = 180%). Добавляем «воздух», чтобы влезли волосы, подбородок и шея.
-  const paddingFactor = 1.8;
+  // 2. Более крупный портретный кроп (1.54 вместо 1.8) — лицо на 20% крупнее и лучше узнается на телефоне
+  const paddingFactor = 1.54;
   const targetSize = Math.max(faceWidth, faceHeight) * paddingFactor;
 
-  // 3. Вычисляем, во сколько раз оригинальная картинка больше нашего целевого "квадрата лица"
+  // 3. Вычисляем масштаб и сдвиг картинки
   const widthPercent = (photo.width / targetSize) * 100;
   const heightPercent = (photo.height / targetSize) * 100;
-
-  // 4. Вычисляем точные проценты для сдвига картинки
   const transX = (cx / photo.width) * 100;
   const transY = (cy / photo.height) * 100;
 
-  // 5. РЕТИНА-ЧЕТКОСТЬ (Anti-Blur Fix):
-  // Если лицо снято на среднем/общем плане (квадрат кропа < 28% от ширины кадра),
-  // то на 600px миниатюре (thumb) лицо занимает всего 25-45 пикселей и размывается при увеличении.
-  // Для таких кадров берем 2500px оригинал (web) с ленивой загрузкой — резкость выше в 4.2 раза!
+  // 4. РЕТИНА-ЧЕТКОСТЬ: для средних/общих планов берем 2500px оригинал с ленивой загрузкой
   const avatarSrc = (targetSize / photo.width) < 0.28 ? photo.urls.web : photo.urls.thumb;
+
+  const sizeClasses =
+    size === 'lg'
+      ? 'w-[84px] h-[84px] md:w-24 md:h-24'
+      : size === 'sm'
+      ? 'w-14 h-14 md:w-16 md:h-16'
+      : 'w-16 h-16 md:w-20 md:h-20';
 
   return (
     <motion.button
+      type="button"
       whileHover={{ scale: 1.05 }}
-      whileTap={{ scale: 0.95 }}
+      whileTap={{ scale: 0.94 }}
       onClick={onClick}
-      className={`relative flex-shrink-0 w-16 h-16 md:w-20 md:h-20 rounded-full overflow-hidden cursor-pointer transition-all duration-300 
-        ${isSelected ? 'ring-2 ring-lux-gold shadow-gold-glow scale-110' : 'ring-1 ring-white/20 opacity-70 hover:opacity-100'}`}
+      className="relative flex-shrink-0 flex flex-col items-center cursor-pointer group focus:outline-none"
     >
-      {/* Используем абсолютное позиционирование с отрицательным сдвигом для безупречного центрирования */}
-      <img 
-        src={avatarSrc} 
-        alt="Guest"
-        loading="lazy"
-        decoding="async"
-        className="absolute max-w-none pointer-events-none select-none"
-        style={{
-          width: `${widthPercent}%`,
-          height: `${heightPercent}%`,
-          left: '50%',
-          top: '50%',
-          transform: `translate(-${transX}%, -${transY}%)`
-        }}
-      />
+      <div
+        className={`relative ${sizeClasses} rounded-full overflow-hidden bg-[#111] transition-all duration-300 ${
+          isSelected
+            ? 'ring-2 ring-lux-gold shadow-[0_0_24px_rgba(212,175,55,0.45)] scale-105'
+            : 'ring-[1.5px] ring-lux-gold/30 group-hover:ring-lux-gold shadow-[0_6px_20px_rgba(0,0,0,0.65)]'
+        }`}
+      >
+        <img
+          src={avatarSrc}
+          alt="Guest"
+          loading="lazy"
+          decoding="async"
+          className="absolute max-w-none pointer-events-none select-none"
+          style={{
+            width: `${widthPercent}%`,
+            height: `${heightPercent}%`,
+            left: '50%',
+            top: '50%',
+            transform: `translate(-${transX}%, -${transY}%)`
+          }}
+        />
+        {/* Тонкий стеклянный внутренний блик-ободок (эффект объектива Leica) */}
+        <div className="absolute inset-0 rounded-full ring-1 ring-inset ring-white/15 pointer-events-none" />
+      </div>
+
+      {/* Аккуратный стеклянный бейдж с количеством фото на нижнем ободе кружка */}
+      {showCount && cluster.photo_count > 0 && (
+        <span
+          className={`-mt-3 relative z-10 px-2 py-0.5 rounded-full text-[9px] md:text-[10px] font-mono font-bold tracking-wider leading-none transition-colors shadow-md ${
+            isSelected
+              ? 'bg-lux-gold text-black border border-lux-gold'
+              : 'bg-[#0a0a0a]/95 text-lux-gold border border-lux-gold/35 group-hover:border-lux-gold'
+          }`}
+        >
+          {cluster.photo_count}
+        </span>
+      )}
     </motion.button>
   );
 }
@@ -418,6 +458,7 @@ export default function Gallery({
 
   // --- СТЕЙТЫ SMART SEARCH (ИИ ГОСТЕЙ) ---
   const [showGuests, setShowGuests] = useState(false);
+  const [isGuestsExpanded, setIsGuestsExpanded] = useState(false);
   
   // Контролируемый selectedGuestId из админки
   const [internalSelectedGuestId, setInternalSelectedGuestId] = useState<string | null>(null);
@@ -1105,122 +1146,212 @@ export default function Gallery({
                 </button>
               </div>
 
-              {/* === 3. AI FACE SCAN (Элегантная утилитарная кнопка для VIP) === */}
+              {/* === 3. AI FACE SCAN (Премиальная кнопка «Гости» со счетчиком) === */}
               {isVip && guestClusters && Object.keys(guestClusters).length > 0 && (
                 <button
-                  onClick={() => { triggerVibration(15); setShowGuests(!showGuests); }}
-                  className={`w-full flex items-center justify-center gap-3 py-4 mt-1 rounded-xl font-bold uppercase tracking-widest text-[9px] md:text-[10px] transition-all duration-300 border group ${
-                    showGuests 
-                      ? 'bg-white/10 text-white border-white/30' 
-                      : 'bg-transparent text-gray-500 border-white/5 hover:bg-white/[0.03] hover:text-gray-300 hover:border-white/10'
+                  onClick={() => {
+                    triggerVibration(15);
+                    if (showGuests) setIsGuestsExpanded(false);
+                    setShowGuests(!showGuests);
+                  }}
+                  className={`w-full flex items-center justify-center gap-3 py-4 mt-1 rounded-xl font-bold uppercase tracking-widest text-[10px] md:text-[11px] transition-all duration-300 border group ${
+                    showGuests
+                      ? 'bg-lux-gold/15 text-lux-gold border-lux-gold/50 shadow-[0_0_20px_rgba(212,175,55,0.15)]'
+                      : 'bg-[#0c0c0c] text-gray-300 border-lux-gold/20 hover:bg-lux-gold/10 hover:text-lux-gold hover:border-lux-gold/45'
                   }`}
                 >
-                  <svg className="w-4 h-4 opacity-50 group-hover:opacity-100 transition-opacity" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M3.75 4.875c0-.621.504-1.125 1.125-1.125h4.5c.621 0 1.125.504 1.125 1.125v4.5c0 .621-.504 1.125-1.125 1.125h-4.5a1.125 1.125 0 01-1.125-1.125v-4.5zM3.75 14.625c0-.621.504-1.125 1.125-1.125h4.5c.621 0 1.125.504 1.125 1.125v4.5c0 .621-.504 1.125-1.125 1.125h-4.5a1.125 1.125 0 01-1.125-1.125v-4.5zM13.5 4.875c0-.621.504-1.125 1.125-1.125h4.5c.621 0 1.125.504 1.125 1.125v4.5c0 .621-.504 1.125-1.125 1.125h-4.5A1.125 1.125 0 0113.5 9.375v-4.5z" />
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M6.75 6.75h.75v.75h-.75v-.75zM6.75 16.5h.75v.75h-.75v-.75zM16.5 6.75h.75v.75h-.75v-.75zM13.5 13.5h.75v.75h-.75v-.75zM13.5 19.5h.75v.75h-.75v-.75zM19.5 13.5h.75v.75h-.75v-.75zM19.5 19.5h.75v.75h-.75v-.75zM16.5 16.5h.75v.75h-.75v-.75z" />
+                  <svg className="w-4 h-4 text-lux-gold/80 group-hover:text-lux-gold transition-colors" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.6}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M15 19.128a9.38 9.38 0 002.625.372 9.337 9.337 0 004.121-.952 4.125 4.125 0 00-7.533-2.493M15 19.128v-.003c0-1.113-.285-2.16-.786-3.07M15 19.128v.106A12.318 12.318 0 018.624 21c-2.331 0-4.512-.645-6.374-1.766l-.001-.109a6.375 6.375 0 0111.964-3.07M12 6.375a3.375 3.375 0 11-6.75 0 3.375 3.375 0 016.75 0zm8.25 2.25a2.625 2.625 0 11-5.25 0 2.625 2.625 0 015.25 0z" />
                   </svg>
-                  {t.guests}
+                  <span>{t.guests}</span>
+                  <span className="px-2 py-0.5 rounded-full bg-lux-gold/15 border border-lux-gold/30 text-lux-gold font-mono text-[9px] leading-none">
+                    {Object.keys(guestClusters).length}
+                  </span>
                 </button>
               )}
             </motion.div>
           )}
 
-          {/* === КАРУСЕЛЬ ГОСТЕЙ (Выезжает по клику или при добавлении второго человека «Мы вместе») === */}
+          {/* === ПРЕМИАЛЬНАЯ ВИТРИНА ГОСТЕЙ (Крупная карусель + 1-клик сетка для телефона) === */}
           <AnimatePresence>
-            {showGuests && guestClusters && (
-              <motion.div
-                initial={{ height: 0, opacity: 0 }}
-                animate={{ height: 'auto', opacity: 1 }}
-                exit={{ height: 0, opacity: 0 }}
-                className="w-full max-w-2xl overflow-hidden relative group mb-3"
-              >
-                {/* Левая стрелка (Появляется при наведении на ПК) */}
-                <button 
-                  onClick={() => document.getElementById('main-guest-carousel')?.scrollBy({ left: -300, behavior: 'smooth' })}
-                  className="hidden md:flex absolute left-0 top-1/2 -translate-y-1/2 z-10 w-8 h-8 items-center justify-center bg-black/60 backdrop-blur-md border border-white/10 rounded-full text-white hover:text-lux-gold hover:border-lux-gold/50 transition-all opacity-0 group-hover:opacity-100 shadow-lg ml-2"
-                >
-                  <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 19.5L8.25 12l7.5-7.5" />
-                  </svg>
-                </button>
+            {showGuests && guestClusters && (() => {
+              const visibleGuests = Object.entries(guestClusters).filter(([id]) => {
+                if (selectedGuestIds.length === 0) return true;
+                if (selectedGuestIds.includes(id)) return true;
+                return filteredPhotos.some(p => p.cluster_ids?.includes(id));
+              });
 
-                <div 
-                  id="main-guest-carousel"
-                  onPointerDown={(e) => {
-                    e.stopPropagation();
-                    const el = e.currentTarget;
-                    el.dataset.isDragging = 'true';
-                    el.dataset.dragged = 'false';
-                    el.dataset.startX = e.pageX.toString();
-                    el.dataset.scrollLeft = el.scrollLeft.toString();
-                  }}
-                  onPointerMove={(e) => {
-                    const el = e.currentTarget;
-                    if (el.dataset.isDragging !== 'true') return;
-                    e.preventDefault();
-                    const startX = parseFloat(el.dataset.startX || '0');
-                    const scrollLeft = parseFloat(el.dataset.scrollLeft || '0');
-                    const walk = (e.pageX - startX) * 1.5; // Ускоритель тяги мышью
-                    el.scrollLeft = scrollLeft - walk;
-                    if (Math.abs(walk) > 10) el.dataset.dragged = 'true'; // Защита от ложного клика
-                  }}
-                  onPointerUp={(e) => { e.currentTarget.dataset.isDragging = 'false'; }}
-                  onPointerLeave={(e) => { e.currentTarget.dataset.isDragging = 'false'; }}
-                  onClickCapture={(e) => {
-                    // Перехватываем клик, если пользователь просто тащил ленту мышкой
-                    if (e.currentTarget.dataset.dragged === 'true') {
-                      e.stopPropagation();
-                      e.preventDefault();
-                      e.currentTarget.dataset.dragged = 'false';
-                    }
-                  }}
-                  onWheel={(e) => {
-                    if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
-                    if (e.deltaY !== 0) e.currentTarget.scrollBy({ left: e.deltaY > 0 ? 250 : -250, behavior: 'smooth' });
-                  }}
-                  style={{ WebkitOverflowScrolling: 'touch' }}
-                  className="flex gap-4 overflow-x-auto py-4 px-2 items-center justify-start touch-pan-x overscroll-contain will-change-scroll cursor-grab active:cursor-grabbing [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none] relative px-10 md:px-4"
+              const handleSelectGuest = (id: string) => {
+                if (selectedGuestIds.length === 0) {
+                  triggerVibration(30);
+                  setSelectedGuestId(id);
+                } else {
+                  toggleGuestInFilter(id);
+                }
+                setShowGuests(false);
+                setIsGuestsExpanded(false);
+              };
+
+              return (
+                <motion.div
+                  initial={{ height: 0, opacity: 0, y: -8 }}
+                  animate={{ height: 'auto', opacity: 1, y: 0 }}
+                  exit={{ height: 0, opacity: 0, y: -8 }}
+                  transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
+                  className="w-full max-w-3xl overflow-hidden relative group mb-4 rounded-2xl bg-[#0a0a0a]/95 backdrop-blur-xl border border-lux-gold/25 shadow-[0_12px_40px_rgba(0,0,0,0.75)]"
                 >
-                  {Object.entries(guestClusters)
-                    .filter(([id]) => {
-                      // Если уже выбран гость, показываем только тех, с кем есть хотя бы 1 совместный кадр!
-                      if (selectedGuestIds.length === 0) return true;
-                      if (selectedGuestIds.includes(id)) return true;
-                      return filteredPhotos.some(p => p.cluster_ids?.includes(id));
-                    })
-                    .map(([id, cluster]) => (
-                      <div key={id} className="shrink-0 pointer-events-auto">
-                        <FaceBubble 
-                          clusterId={id}
-                          cluster={cluster} 
-                          photos={photos} 
-                          isSelected={selectedGuestIds.includes(id)} 
-                          onClick={() => { 
-                            if (selectedGuestIds.length === 0) {
-                              triggerVibration(30);
-                              setSelectedGuestId(id);
-                              setShowGuests(false);
-                            } else {
-                              toggleGuestInFilter(id);
-                              setShowGuests(false);
-                            }
-                          }} 
-                        />
+                  {/* Верхняя шапка панели гостей: счетчик + кнопка «Все гости / Сетка» */}
+                  <div className="flex items-center justify-between px-4 py-3 border-b border-white/5">
+                    <div className="flex items-center gap-2">
+                      <span className="w-1.5 h-1.5 rounded-full bg-lux-gold shadow-[0_0_8px_#D4AF37]" />
+                      <span className="text-[10px] md:text-xs font-cinzel uppercase tracking-[0.2em] text-lux-gold">
+                        {selectedGuestIds.length > 0 ? t.togetherWith : t.guests}
+                      </span>
+                      <span className="text-[10px] font-mono text-gray-500">• {visibleGuests.length}</span>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      {visibleGuests.length > 4 && (
+                        <button
+                          type="button"
+                          onClick={() => { triggerVibration(10); setIsGuestsExpanded(!isGuestsExpanded); }}
+                          className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[9px] md:text-[10px] font-bold uppercase tracking-widest border transition-all active:scale-95 ${
+                            isGuestsExpanded
+                              ? 'bg-lux-gold text-black border-lux-gold'
+                              : 'bg-white/5 text-gray-300 border-white/10 hover:border-lux-gold/40 hover:text-lux-gold'
+                          }`}
+                        >
+                          <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+                            {isGuestsExpanded ? (
+                              <path strokeLinecap="round" strokeLinejoin="round" d="M3.75 9h16.5m-16.5 6.75h16.5" />
+                            ) : (
+                              <path strokeLinecap="round" strokeLinejoin="round" d="M3.75 6A2.25 2.25 0 016 3.75h2.25A2.25 2.25 0 0110.5 6v2.25a2.25 2.25 0 01-2.25 2.25H6a2.25 2.25 0 01-2.25-2.25V6zM3.75 15.75A2.25 2.25 0 016 13.5h2.25a2.25 2.25 0 012.25 2.25V18a2.25 2.25 0 01-2.25 2.25H6A2.25 2.25 0 013.75 18v-2.25zM13.5 6a2.25 2.25 0 012.25-2.25H18A2.25 2.25 0 0120.25 6v2.25A2.25 2.25 0 0118 10.5h-2.25a2.25 2.25 0 01-2.25-2.25V6zM13.5 15.75a2.25 2.25 0 012.25-2.25H18a2.25 2.25 0 012.25 2.25V18A2.25 2.25 0 0118 20.25h-2.25A2.25 2.25 0 0113.5 18v-2.25z" />
+                            )}
+                          </svg>
+                          <span>
+                            {isGuestsExpanded
+                              ? (language === 'ru' ? 'Лента' : language === 'fr' ? 'Réduire' : 'Strip')
+                              : (language === 'ru' ? 'Все гости' : language === 'fr' ? 'Tout voir' : 'View all')}
+                          </span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => { triggerVibration(10); setShowGuests(false); setIsGuestsExpanded(false); }}
+                        className="w-7 h-7 rounded-full bg-white/5 hover:bg-white/10 text-gray-400 hover:text-white flex items-center justify-center transition-colors"
+                      >
+                        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                        </svg>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* РЕЖИМ 1: РАЗВЕРНУТАЯ СЕТКА (Идеально для быстрого поиска пальцем на телефоне) */}
+                  {isGuestsExpanded ? (
+                    <div
+                      onPointerDownCapture={(e) => e.stopPropagation()}
+                      className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-y-5 gap-x-2 p-4 max-h-[58dvh] overflow-y-auto overscroll-contain touch-pan-y [&::-webkit-scrollbar]:w-1 [&::-webkit-scrollbar-thumb]:bg-lux-gold/30 [&::-webkit-scrollbar-thumb]:rounded-full"
+                    >
+                      {visibleGuests.map(([id, cluster]) => (
+                        <div key={id} className="flex justify-center">
+                          <FaceBubble
+                            clusterId={id}
+                            cluster={cluster}
+                            photos={photos}
+                            size="lg"
+                            showCount={true}
+                            isSelected={selectedGuestIds.includes(id)}
+                            onClick={() => handleSelectGuest(id)}
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    /* РЕЖИМ 2: КРУПНАЯ ПРЕМИАЛЬНАЯ КАРУСЕЛЬ С ЗАТУХАНИЕМ ПО КРАЯМ */
+                    <div className="relative">
+                      {/* Левое и правое плавное затухание краев */}
+                      <div className="pointer-events-none absolute left-0 top-0 bottom-0 w-6 bg-gradient-to-r from-[#0a0a0a] to-transparent z-10" />
+                      <div className="pointer-events-none absolute right-0 top-0 bottom-0 w-8 bg-gradient-to-l from-[#0a0a0a] to-transparent z-10" />
+
+                      {/* Левая стрелка (ПК) */}
+                      <button
+                        type="button"
+                        onClick={() => document.getElementById('main-guest-carousel')?.scrollBy({ left: -340, behavior: 'smooth' })}
+                        className="hidden md:flex absolute left-2 top-1/2 -translate-y-1/2 z-20 w-9 h-9 items-center justify-center bg-black/80 backdrop-blur-md border border-lux-gold/30 rounded-full text-lux-gold hover:bg-lux-gold hover:text-black transition-all opacity-0 group-hover:opacity-100 shadow-lg"
+                      >
+                        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.2}>
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 19.5L8.25 12l7.5-7.5" />
+                        </svg>
+                      </button>
+
+                      <div
+                        id="main-guest-carousel"
+                        onPointerDown={(e) => {
+                          e.stopPropagation();
+                          const el = e.currentTarget;
+                          el.dataset.isDragging = 'true';
+                          el.dataset.dragged = 'false';
+                          el.dataset.startX = e.pageX.toString();
+                          el.dataset.scrollLeft = el.scrollLeft.toString();
+                        }}
+                        onPointerMove={(e) => {
+                          const el = e.currentTarget;
+                          if (el.dataset.isDragging !== 'true') return;
+                          e.preventDefault();
+                          const startX = parseFloat(el.dataset.startX || '0');
+                          const scrollLeft = parseFloat(el.dataset.scrollLeft || '0');
+                          const walk = (e.pageX - startX) * 1.5;
+                          el.scrollLeft = scrollLeft - walk;
+                          if (Math.abs(walk) > 10) el.dataset.dragged = 'true';
+                        }}
+                        onPointerUp={(e) => { e.currentTarget.dataset.isDragging = 'false'; }}
+                        onPointerLeave={(e) => { e.currentTarget.dataset.isDragging = 'false'; }}
+                        onClickCapture={(e) => {
+                          if (e.currentTarget.dataset.dragged === 'true') {
+                            e.stopPropagation();
+                            e.preventDefault();
+                            e.currentTarget.dataset.dragged = 'false';
+                          }
+                        }}
+                        onWheel={(e) => {
+                          if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+                          if (e.deltaY !== 0) e.currentTarget.scrollBy({ left: e.deltaY > 0 ? 280 : -280, behavior: 'smooth' });
+                        }}
+                        style={{ WebkitOverflowScrolling: 'touch' }}
+                        className="flex gap-4 md:gap-5 overflow-x-auto py-5 px-5 items-center justify-start touch-pan-x overscroll-contain will-change-scroll cursor-grab active:cursor-grabbing [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]"
+                      >
+                        {visibleGuests.map(([id, cluster]) => (
+                          <div key={id} className="shrink-0 pointer-events-auto">
+                            <FaceBubble
+                              clusterId={id}
+                              cluster={cluster}
+                              photos={photos}
+                              size="lg"
+                              showCount={true}
+                              isSelected={selectedGuestIds.includes(id)}
+                              onClick={() => handleSelectGuest(id)}
+                            />
+                          </div>
+                        ))}
                       </div>
-                    ))}
-                </div>
 
-                {/* Правая стрелка (Появляется при наведении на ПК) */}
-                <button 
-                  onClick={() => document.getElementById('main-guest-carousel')?.scrollBy({ left: 300, behavior: 'smooth' })}
-                  className="hidden md:flex absolute right-0 top-1/2 -translate-y-1/2 z-10 w-8 h-8 items-center justify-center bg-black/60 backdrop-blur-md border border-white/10 rounded-full text-white hover:text-lux-gold hover:border-lux-gold/50 transition-all opacity-0 group-hover:opacity-100 shadow-lg mr-2"
-                >
-                  <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" />
-                  </svg>
-                </button>
-              </motion.div>
-            )}
+                      {/* Правая стрелка (ПК) */}
+                      <button
+                        type="button"
+                        onClick={() => document.getElementById('main-guest-carousel')?.scrollBy({ left: 340, behavior: 'smooth' })}
+                        className="hidden md:flex absolute right-2 top-1/2 -translate-y-1/2 z-20 w-9 h-9 items-center justify-center bg-black/80 backdrop-blur-md border border-lux-gold/30 rounded-full text-lux-gold hover:bg-lux-gold hover:text-black transition-all opacity-0 group-hover:opacity-100 shadow-lg"
+                      >
+                        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.2}>
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" />
+                        </svg>
+                      </button>
+                    </div>
+                  )}
+                </motion.div>
+              );
+            })()}
           </AnimatePresence>
 
           {/* === ПАНЕЛЬ АКТИВНОГО ФИЛЬТРА (Показывается когда выбран 1 или несколько гостей) === */}
