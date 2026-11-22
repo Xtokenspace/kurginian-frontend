@@ -434,6 +434,825 @@ function PhotoRowItem({
   );
 }
 
+// --- APPLE PHOTOS 120 FPS ZOOM & PAN ENGINE (Touch + Trackpad + Mouse) ---
+type SafariGestureEvent = Event & {
+  scale?: number;
+  clientX?: number;
+  clientY?: number;
+};
+
+interface LightboxZoomCanvasProps {
+  photo: MatchedPhoto;
+  canNavigate: boolean;
+  onNext: () => void;
+  onPrev: () => void;
+  onClose: () => void;
+  onZoomChange: (isZoomed: boolean) => void;
+  resetTrigger: number;
+  triggerVibration: (pattern: number | number[]) => void;
+}
+
+function LightboxZoomCanvas({
+  photo,
+  canNavigate,
+  onNext,
+  onPrev,
+  onClose,
+  onZoomChange,
+  resetTrigger,
+  triggerVibration,
+}: LightboxZoomCanvasProps) {
+  const MIN_SCALE = 1;
+  const MAX_SCALE = 4.5;
+  const DOUBLE_TAP_SCALE = 2.5;
+
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const naturalSizeRef = useRef<{ w: number; h: number }>({
+    w: photo.width || 0,
+    h: photo.height || 0,
+  });
+
+  // Все координаты живут в ref — 0 ре-рендеров React во время щипка/перетаскивания (120 FPS)
+  const transformRef = useRef({ scale: 1, x: 0, y: 0, opacity: 1 });
+  const isZoomedRef = useRef(false);
+  const rafRef = useRef<number | null>(null);
+  const settleTimerRef = useRef<number | null>(null);
+  const lastTouchTimeRef = useRef(0);
+  const wheelSwipeLockRef = useRef(0);
+  const lastTrackpadPanTimeRef = useRef(0);
+  const lastMousePosRef = useRef({ x: 0, y: 0 });
+  const lastTapRef = useRef({ time: 0, x: 0, y: 0 });
+
+  // Свежие коллбэки без переподписки нативных слушателей посреди жеста
+  const callbacksRef = useRef({ onNext, onPrev, onClose, onZoomChange, triggerVibration, canNavigate });
+  callbacksRef.current = { onNext, onPrev, onClose, onZoomChange, triggerVibration, canNavigate };
+
+  const clamp = (val: number, min: number, max: number) => Math.min(max, Math.max(min, val));
+
+  const rubberBand = (val: number, max: number) => {
+    if (val > max) return max + (val - max) * 0.28;
+    if (val < -max) return -max + (val + max) * 0.28;
+    return val;
+  };
+
+  const getContainerMetrics = () => {
+    const el = containerRef.current;
+    if (!el) {
+      return {
+        cx: window.innerWidth / 2,
+        cy: window.innerHeight / 2,
+        cw: window.innerWidth,
+        ch: window.innerHeight,
+      };
+    }
+    const rect = el.getBoundingClientRect();
+    return {
+      cx: rect.left + rect.width / 2,
+      cy: rect.top + rect.height / 2,
+      cw: rect.width,
+      ch: rect.height,
+    };
+  };
+
+  // Точный расчёт видимых границ object-contain фотографии при текущем масштабе
+  const getBounds = (scale: number) => {
+    const { cw, ch } = getContainerMetrics();
+    const nw = naturalSizeRef.current.w || cw;
+    const nh = naturalSizeRef.current.h || ch;
+    const containerAspect = cw / Math.max(1, ch);
+    const imgAspect = nw / Math.max(1, nh);
+
+    let fw: number;
+    let fh: number;
+    if (imgAspect > containerAspect) {
+      fw = cw;
+      fh = cw / imgAspect;
+    } else {
+      fh = ch;
+      fw = ch * imgAspect;
+    }
+
+    return {
+      maxX: Math.max(0, (fw * scale - cw) / 2),
+      maxY: Math.max(0, (fh * scale - ch) / 2),
+    };
+  };
+
+  const cancelAnim = () => {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+  };
+
+  const applyTransform = (activeGesture: boolean) => {
+    const stage = stageRef.current;
+    const container = containerRef.current;
+    if (!stage) return;
+
+    const { scale, x, y, opacity } = transformRef.current;
+
+    if (settleTimerRef.current !== null) {
+      window.clearTimeout(settleTimerRef.current);
+      settleTimerRef.current = null;
+    }
+
+    stage.style.willChange = 'transform';
+    if (!activeGesture) {
+      // Через 140мс после остановки жеста отключаем will-change для идеальной Retina-чёткости в Safari/Chrome
+      settleTimerRef.current = window.setTimeout(() => {
+        if (stageRef.current) stageRef.current.style.willChange = 'auto';
+      }, 140);
+    }
+
+    stage.style.transform = `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0) scale(${scale.toFixed(4)})`;
+    stage.style.opacity = opacity < 0.999 ? opacity.toFixed(3) : '1';
+
+    if (container) {
+      if (scale > 1.03) {
+        container.style.cursor = activeGesture ? 'grabbing' : 'grab';
+      } else {
+        container.style.cursor = 'zoom-in';
+      }
+    }
+
+    const zoomed = scale > 1.03;
+    if (zoomed !== isZoomedRef.current) {
+      isZoomedRef.current = zoomed;
+      callbacksRef.current.onZoomChange(zoomed);
+    }
+  };
+
+  const animateTo = (
+    targetScale: number,
+    targetX: number,
+    targetY: number,
+    duration = 260
+  ) => {
+    cancelAnim();
+    const startScale = transformRef.current.scale;
+    const startX = transformRef.current.x;
+    const startY = transformRef.current.y;
+    const startOpacity = transformRef.current.opacity;
+
+    if (
+      Math.abs(startScale - targetScale) < 0.001 &&
+      Math.abs(startX - targetX) < 0.5 &&
+      Math.abs(startY - targetY) < 0.5 &&
+      Math.abs(startOpacity - 1) < 0.005
+    ) {
+      transformRef.current = { scale: targetScale, x: targetX, y: targetY, opacity: 1 };
+      applyTransform(false);
+      return;
+    }
+
+    const startTime = performance.now();
+
+    const step = (now: number) => {
+      const t = Math.min(1, (now - startTime) / Math.max(1, duration));
+      const ease = 1 - Math.pow(1 - t, 3.5);
+
+      transformRef.current.scale = startScale + (targetScale - startScale) * ease;
+      transformRef.current.x = startX + (targetX - startX) * ease;
+      transformRef.current.y = startY + (targetY - startY) * ease;
+      transformRef.current.opacity = startOpacity + (1 - startOpacity) * ease;
+
+      applyTransform(t < 1);
+
+      if (t < 1) {
+        rafRef.current = requestAnimationFrame(step);
+      } else {
+        rafRef.current = null;
+        transformRef.current = { scale: targetScale, x: targetX, y: targetY, opacity: 1 };
+        applyTransform(false);
+      }
+    };
+
+    rafRef.current = requestAnimationFrame(step);
+  };
+
+  // Плавная iOS-инерция + резиновый возврат к точным границам фото
+  const startInertia = (initVx: number, initVy: number) => {
+    cancelAnim();
+    let vx = clamp(initVx, -3.2, 3.2);
+    let vy = clamp(initVy, -3.2, 3.2);
+    let lastTime = performance.now();
+
+    const step = (now: number) => {
+      const dt = clamp(now - lastTime, 4, 32);
+      lastTime = now;
+      const frameNorm = dt / 16.667;
+      const { maxX, maxY } = getBounds(transformRef.current.scale);
+
+      transformRef.current.x += vx * dt;
+      transformRef.current.y += vy * dt;
+
+      const friction = Math.pow(0.925, frameNorm);
+      vx *= friction;
+      vy *= friction;
+
+      if (transformRef.current.x > maxX || transformRef.current.x < -maxX) {
+        const clampedX = clamp(transformRef.current.x, -maxX, maxX);
+        const spring = 1 - Math.pow(0.76, frameNorm);
+        transformRef.current.x += (clampedX - transformRef.current.x) * spring;
+        vx *= Math.pow(0.55, frameNorm);
+      }
+
+      if (transformRef.current.y > maxY || transformRef.current.y < -maxY) {
+        const clampedY = clamp(transformRef.current.y, -maxY, maxY);
+        const spring = 1 - Math.pow(0.76, frameNorm);
+        transformRef.current.y += (clampedY - transformRef.current.y) * spring;
+        vy *= Math.pow(0.55, frameNorm);
+      }
+
+      const clampedX = clamp(transformRef.current.x, -maxX, maxX);
+      const clampedY = clamp(transformRef.current.y, -maxY, maxY);
+      const outX = Math.abs(transformRef.current.x - clampedX);
+      const outY = Math.abs(transformRef.current.y - clampedY);
+      const speed = Math.hypot(vx, vy);
+
+      if (speed < 0.015 && outX < 0.35 && outY < 0.35) {
+        transformRef.current.x = clampedX;
+        transformRef.current.y = clampedY;
+        rafRef.current = null;
+        applyTransform(false);
+        return;
+      }
+
+      applyTransform(true);
+      rafRef.current = requestAnimationFrame(step);
+    };
+
+    rafRef.current = requestAnimationFrame(step);
+  };
+
+  // Фокусный зум в точку под курсором (тачпад / колёсико мыши)
+  const zoomAroundPoint = (rawTargetScale: number, clientX: number, clientY: number) => {
+    cancelAnim();
+    const prevScale = transformRef.current.scale;
+    const nextScale = clamp(rawTargetScale, MIN_SCALE, MAX_SCALE);
+
+    if (nextScale <= 1.02) {
+      transformRef.current = { scale: 1, x: 0, y: 0, opacity: 1 };
+      applyTransform(false);
+      return;
+    }
+
+    const { cx, cy } = getContainerMetrics();
+    const fx = clientX - cx;
+    const fy = clientY - cy;
+    const ratio = nextScale / prevScale;
+
+    let nextX = fx - (fx - transformRef.current.x) * ratio;
+    let nextY = fy - (fy - transformRef.current.y) * ratio;
+
+    const { maxX, maxY } = getBounds(nextScale);
+    nextX = clamp(nextX, -maxX, maxX);
+    nextY = clamp(nextY, -maxY, maxY);
+
+    transformRef.current = { scale: nextScale, x: nextX, y: nextY, opacity: 1 };
+    applyTransform(false);
+  };
+
+  // Двойной тап / двойной клик — зум точно в выбранное лицо/точку
+  const toggleDoubleTapZoom = (clientX: number, clientY: number) => {
+    callbacksRef.current.triggerVibration(15);
+    if (transformRef.current.scale > 1.08) {
+      animateTo(1, 0, 0, 260);
+      return;
+    }
+    const { cx, cy } = getContainerMetrics();
+    const fx = clientX - cx;
+    const fy = clientY - cy;
+    const { maxX, maxY } = getBounds(DOUBLE_TAP_SCALE);
+    const targetX = clamp(-fx * DOUBLE_TAP_SCALE, -maxX, maxX);
+    const targetY = clamp(-fy * DOUBLE_TAP_SCALE, -maxY, maxY);
+    animateTo(DOUBLE_TAP_SCALE, targetX, targetY, 280);
+  };
+
+  // Программный сброс зума (по кнопке "1×")
+  useEffect(() => {
+    if (resetTrigger > 0 && transformRef.current.scale > 1.01) {
+      animateTo(1, 0, 0, 260);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resetTrigger]);
+
+  // Нативные непассивные слушатели Touch, Wheel (Тачпад), Safari Gesture и Mouse Drag
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    type GestureMode = 'idle' | 'pinch' | 'pinch-ended' | 'pan' | 'swipe-x' | 'swipe-y';
+    let mode: GestureMode = 'idle';
+    let wasPinch = false;
+
+    let startX = 0;
+    let startY = 0;
+    let lastX = 0;
+    let lastY = 0;
+    let startTime = 0;
+    let lastTime = 0;
+    let vx = 0;
+    let vy = 0;
+    let moved = false;
+
+    let pinchStartDist = 1;
+    let pinchStartMidX = 0;
+    let pinchStartMidY = 0;
+    let pinchStartScale = 1;
+    let pinchStartX = 0;
+    let pinchStartY = 0;
+
+    let safariGestureStartScale: number | null = null;
+
+    let mouseDragging = false;
+    let mouseMode: 'idle' | 'pan' | 'swipe-x' = 'idle';
+    let mouseStartX = 0;
+    let mouseLastX = 0;
+    let mouseLastY = 0;
+    let mouseLastTime = 0;
+    let mouseVx = 0;
+    let mouseVy = 0;
+
+    const initPinch = (t1: Touch, t2: Touch) => {
+      const { cx, cy } = getContainerMetrics();
+      pinchStartDist = Math.max(10, Math.hypot(t1.clientX - t2.clientX, t1.clientY - t2.clientY));
+      pinchStartMidX = (t1.clientX + t2.clientX) / 2 - cx;
+      pinchStartMidY = (t1.clientY + t2.clientY) / 2 - cy;
+      if (transformRef.current.scale <= 1.02) {
+        transformRef.current.x = 0;
+        transformRef.current.y = 0;
+        transformRef.current.opacity = 1;
+      }
+      pinchStartScale = Math.max(1, transformRef.current.scale);
+      pinchStartX = transformRef.current.x;
+      pinchStartY = transformRef.current.y;
+      mode = 'pinch';
+      wasPinch = true;
+      moved = true;
+    };
+
+    const handleTouchStart = (e: TouchEvent) => {
+      if ((e.target as HTMLElement | null)?.closest('button, a')) return;
+      lastTouchTimeRef.current = Date.now();
+      cancelAnim();
+
+      if (e.touches.length === 2) {
+        e.preventDefault();
+        initPinch(e.touches[0], e.touches[1]);
+      } else if (e.touches.length === 1) {
+        const touch = e.touches[0];
+        startX = lastX = touch.clientX;
+        startY = lastY = touch.clientY;
+        startTime = lastTime = performance.now();
+        vx = 0;
+        vy = 0;
+        moved = false;
+        wasPinch = false;
+        mode = transformRef.current.scale > 1.02 ? 'pan' : 'idle';
+      }
+    };
+
+    const handleTouchMove = (e: TouchEvent) => {
+      if ((e.target as HTMLElement | null)?.closest('button, a')) return;
+      lastTouchTimeRef.current = Date.now();
+      e.preventDefault();
+
+      if (e.touches.length === 2) {
+        if (mode !== 'pinch') {
+          initPinch(e.touches[0], e.touches[1]);
+        }
+        const t1 = e.touches[0];
+        const t2 = e.touches[1];
+        const { cx, cy } = getContainerMetrics();
+        const dist = Math.max(10, Math.hypot(t1.clientX - t2.clientX, t1.clientY - t2.clientY));
+        const midX = (t1.clientX + t2.clientX) / 2 - cx;
+        const midY = (t1.clientY + t2.clientY) / 2 - cy;
+
+        const rawScale = pinchStartScale * (dist / pinchStartDist);
+        let newScale = rawScale;
+        if (rawScale < MIN_SCALE) {
+          newScale = MIN_SCALE - (MIN_SCALE - Math.max(0.55, rawScale)) * 0.35;
+        } else if (rawScale > MAX_SCALE) {
+          newScale = MAX_SCALE + (rawScale - MAX_SCALE) * 0.25;
+        }
+
+        const ratio = newScale / pinchStartScale;
+        let nextX = midX - (pinchStartMidX - pinchStartX) * ratio;
+        let nextY = midY - (pinchStartMidY - pinchStartY) * ratio;
+
+        const { maxX, maxY } = getBounds(Math.max(1, newScale));
+        nextX = rubberBand(nextX, maxX);
+        nextY = rubberBand(nextY, maxY);
+
+        transformRef.current = { scale: newScale, x: nextX, y: nextY, opacity: 1 };
+        applyTransform(true);
+        return;
+      }
+
+      if (e.touches.length === 1) {
+        if (mode === 'pinch-ended') return;
+        const touch = e.touches[0];
+        const now = performance.now();
+
+        if (mode === 'pinch') {
+          lastX = touch.clientX;
+          lastY = touch.clientY;
+          lastTime = now;
+          vx = 0;
+          vy = 0;
+          mode = transformRef.current.scale > 1.05 ? 'pan' : 'pinch-ended';
+          return;
+        }
+
+        const dx = touch.clientX - lastX;
+        const dy = touch.clientY - lastY;
+        const totalDx = touch.clientX - startX;
+        const totalDy = touch.clientY - startY;
+        const dt = Math.max(1, now - lastTime);
+
+        if (!moved && Math.hypot(totalDx, totalDy) > 9) {
+          moved = true;
+        }
+
+        if (mode === 'pan') {
+          const { maxX, maxY } = getBounds(transformRef.current.scale);
+          const resistX =
+            (transformRef.current.x > maxX && dx > 0) || (transformRef.current.x < -maxX && dx < 0)
+              ? 0.3
+              : 1;
+          const resistY =
+            (transformRef.current.y > maxY && dy > 0) || (transformRef.current.y < -maxY && dy < 0)
+              ? 0.3
+              : 1;
+
+          const stepX = dx * resistX;
+          const stepY = dy * resistY;
+          transformRef.current.x += stepX;
+          transformRef.current.y += stepY;
+
+          vx = vx * 0.45 + (stepX / dt) * 0.55;
+          vy = vy * 0.45 + (stepY / dt) * 0.55;
+          applyTransform(true);
+        } else {
+          if (mode === 'idle' && Math.hypot(totalDx, totalDy) > 8) {
+            mode = Math.abs(totalDx) >= Math.abs(totalDy) ? 'swipe-x' : 'swipe-y';
+          }
+
+          if (mode === 'swipe-x') {
+            const damp = callbacksRef.current.canNavigate ? 1 : 0.28;
+            transformRef.current.x = totalDx * damp;
+            transformRef.current.y = 0;
+            transformRef.current.scale = 1;
+            transformRef.current.opacity = 1;
+            vx = vx * 0.45 + (dx / dt) * 0.55;
+            applyTransform(true);
+          } else if (mode === 'swipe-y') {
+            const dragRatio = Math.min(1, Math.abs(totalDy) / 360);
+            transformRef.current.x = 0;
+            transformRef.current.y = totalDy;
+            transformRef.current.scale = 1 - dragRatio * 0.14;
+            transformRef.current.opacity = 1 - dragRatio * 0.45;
+            vy = vy * 0.45 + (dy / dt) * 0.55;
+            applyTransform(true);
+          }
+        }
+
+        lastX = touch.clientX;
+        lastY = touch.clientY;
+        lastTime = now;
+      }
+    };
+
+    const handleTouchEnd = (e: TouchEvent) => {
+      lastTouchTimeRef.current = Date.now();
+      const now = performance.now();
+
+      if (e.touches.length === 1 && mode === 'pinch') {
+        const remain = e.touches[0];
+        lastX = remain.clientX;
+        lastY = remain.clientY;
+        lastTime = now;
+        vx = 0;
+        vy = 0;
+        mode = transformRef.current.scale > 1.05 ? 'pan' : 'pinch-ended';
+        return;
+      }
+
+      if (e.touches.length > 0) return;
+
+      if (!moved && !wasPinch && now - startTime < 260) {
+        const nowMs = Date.now();
+        const prev = lastTapRef.current;
+        if (nowMs - prev.time < 300 && Math.hypot(startX - prev.x, startY - prev.y) < 48) {
+          lastTapRef.current = { time: 0, x: 0, y: 0 };
+          toggleDoubleTapZoom(startX, startY);
+          mode = 'idle';
+          return;
+        }
+        lastTapRef.current = { time: nowMs, x: startX, y: startY };
+        mode = 'idle';
+        return;
+      }
+
+      if (mode === 'pinch' || mode === 'pinch-ended' || transformRef.current.scale < 1.08) {
+        if (mode === 'swipe-x') {
+          const totalDx = lastX - startX;
+          const freshVx = now - lastTime > 80 ? 0 : vx;
+          if (callbacksRef.current.canNavigate && (totalDx > 70 || freshVx > 0.45)) {
+            callbacksRef.current.onPrev();
+          } else if (callbacksRef.current.canNavigate && (totalDx < -70 || freshVx < -0.45)) {
+            callbacksRef.current.onNext();
+          } else {
+            animateTo(1, 0, 0, 220);
+          }
+        } else if (mode === 'swipe-y') {
+          const totalDy = lastY - startY;
+          const freshVy = now - lastTime > 80 ? 0 : vy;
+          if (Math.abs(totalDy) > 100 || Math.abs(freshVy) > 0.55) {
+            callbacksRef.current.onClose();
+          } else {
+            animateTo(1, 0, 0, 240);
+          }
+        } else if (transformRef.current.scale < 1.08) {
+          animateTo(1, 0, 0, 240);
+        } else {
+          const clampedScale = clamp(transformRef.current.scale, MIN_SCALE, MAX_SCALE);
+          const { maxX, maxY } = getBounds(clampedScale);
+          const clampedX = clamp(transformRef.current.x, -maxX, maxX);
+          const clampedY = clamp(transformRef.current.y, -maxY, maxY);
+          animateTo(clampedScale, clampedX, clampedY, 220);
+        }
+        mode = 'idle';
+        return;
+      }
+
+      if (mode === 'pan') {
+        if (transformRef.current.scale > MAX_SCALE) {
+          const { maxX, maxY } = getBounds(MAX_SCALE);
+          animateTo(
+            MAX_SCALE,
+            clamp(transformRef.current.x, -maxX, maxX),
+            clamp(transformRef.current.y, -maxY, maxY),
+            220
+          );
+        } else {
+          const freshVx = now - lastTime > 80 ? 0 : vx;
+          const freshVy = now - lastTime > 80 ? 0 : vy;
+          startInertia(freshVx, freshVy);
+        }
+      }
+
+      mode = 'idle';
+    };
+
+    // === ТАЧПАД (MacBook / Windows / iPad) И КОЛЁСИКО МЫШИ ===
+    const handleWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      lastMousePosRef.current = { x: e.clientX, y: e.clientY };
+      const nowMs = Date.now();
+
+      if (!e.ctrlKey && (e.deltaX !== 0 || (e.deltaMode === 0 && Math.abs(e.deltaY) < 50))) {
+        lastTrackpadPanTimeRef.current = nowMs;
+      }
+
+      const isMouseWheel =
+        !e.ctrlKey &&
+        nowMs - lastTrackpadPanTimeRef.current > 400 &&
+        e.deltaX === 0 &&
+        (e.deltaMode !== 0 || Math.abs(e.deltaY) >= 95);
+
+      // 1. Щипок на тачпаде (ctrlKey) или прокрутка колёсиком мыши -> фокусный зум под курсор
+      if (e.ctrlKey || isMouseWheel) {
+        const clampedDelta = clamp(e.deltaY, -60, 60);
+        const sensitivity = e.ctrlKey ? 0.011 : 0.0045;
+        const factor = Math.exp(-clampedDelta * sensitivity);
+        zoomAroundPoint(transformRef.current.scale * factor, e.clientX, e.clientY);
+        return;
+      }
+
+      // 2. Двухпальцевое перемещение по тачпаду, когда фото увеличено
+      if (transformRef.current.scale > 1.02) {
+        cancelAnim();
+        const { maxX, maxY } = getBounds(transformRef.current.scale);
+        transformRef.current.x = clamp(transformRef.current.x - e.deltaX, -maxX, maxX);
+        transformRef.current.y = clamp(transformRef.current.y - e.deltaY, -maxY, maxY);
+        applyTransform(false);
+        return;
+      }
+
+      // 3. Горизонтальный свайп 2 пальцами по тачпаду при 1× -> переключение фото
+      if (
+        callbacksRef.current.canNavigate &&
+        Math.abs(e.deltaX) > 32 &&
+        Math.abs(e.deltaX) > Math.abs(e.deltaY) * 1.5
+      ) {
+        if (nowMs - wheelSwipeLockRef.current > 450) {
+          wheelSwipeLockRef.current = nowMs;
+          if (e.deltaX > 0) callbacksRef.current.onNext();
+          else callbacksRef.current.onPrev();
+        }
+      }
+    };
+
+    // === SAFARI macOS/iOS GESTURE EVENTS ===
+    const handleGestureStart = (e: Event) => {
+      e.preventDefault();
+      if (Date.now() - lastTouchTimeRef.current > 400) {
+        safariGestureStartScale = transformRef.current.scale;
+      }
+    };
+
+    const handleGestureChange = (e: Event) => {
+      e.preventDefault();
+      if (Date.now() - lastTouchTimeRef.current > 400 && safariGestureStartScale !== null) {
+        const ge = e as SafariGestureEvent;
+        const scaleMult = typeof ge.scale === 'number' ? ge.scale : 1;
+        const { cx, cy } = getContainerMetrics();
+        const px = lastMousePosRef.current.x || cx;
+        const py = lastMousePosRef.current.y || cy;
+        zoomAroundPoint(safariGestureStartScale * scaleMult, px, py);
+      }
+    };
+
+    const handleGestureEnd = (e: Event) => {
+      e.preventDefault();
+      safariGestureStartScale = null;
+      if (transformRef.current.scale < 1.06) {
+        animateTo(1, 0, 0, 220);
+      }
+    };
+
+    // === ПЕРЕТАСКИВАНИЕ МЫШЬЮ НА ПК ===
+    const handleMouseDown = (e: MouseEvent) => {
+      if (e.button !== 0) return;
+      if (Date.now() - lastTouchTimeRef.current < 600) return;
+      if ((e.target as HTMLElement | null)?.closest('button, a')) return;
+
+      cancelAnim();
+      mouseDragging = true;
+      mouseStartX = mouseLastX = e.clientX;
+      mouseLastY = e.clientY;
+      mouseLastTime = performance.now();
+      mouseVx = 0;
+      mouseVy = 0;
+      mouseMode = transformRef.current.scale > 1.02 ? 'pan' : 'swipe-x';
+      if (mouseMode === 'pan') applyTransform(true);
+    };
+
+    const handleWindowMouseMove = (e: MouseEvent) => {
+      lastMousePosRef.current = { x: e.clientX, y: e.clientY };
+      if (!mouseDragging) return;
+
+      const now = performance.now();
+      const dx = e.clientX - mouseLastX;
+      const dy = e.clientY - mouseLastY;
+      const dt = Math.max(1, now - mouseLastTime);
+
+      if (mouseMode === 'pan') {
+        const { maxX, maxY } = getBounds(transformRef.current.scale);
+        const resistX =
+          (transformRef.current.x > maxX && dx > 0) || (transformRef.current.x < -maxX && dx < 0)
+            ? 0.3
+            : 1;
+        const resistY =
+          (transformRef.current.y > maxY && dy > 0) || (transformRef.current.y < -maxY && dy < 0)
+            ? 0.3
+            : 1;
+
+        const stepX = dx * resistX;
+        const stepY = dy * resistY;
+        transformRef.current.x += stepX;
+        transformRef.current.y += stepY;
+        mouseVx = mouseVx * 0.45 + (stepX / dt) * 0.55;
+        mouseVy = mouseVy * 0.45 + (stepY / dt) * 0.55;
+        applyTransform(true);
+      } else if (mouseMode === 'swipe-x') {
+        const totalDx = e.clientX - mouseStartX;
+        if (Math.abs(totalDx) > 8) {
+          const damp = callbacksRef.current.canNavigate ? 1 : 0.25;
+          transformRef.current.x = totalDx * damp;
+          mouseVx = mouseVx * 0.45 + (dx / dt) * 0.55;
+          applyTransform(true);
+        }
+      }
+
+      mouseLastX = e.clientX;
+      mouseLastY = e.clientY;
+      mouseLastTime = now;
+    };
+
+    const handleWindowMouseUp = () => {
+      if (!mouseDragging) return;
+      mouseDragging = false;
+      const now = performance.now();
+
+      if (mouseMode === 'pan') {
+        const freshVx = now - mouseLastTime > 80 ? 0 : mouseVx;
+        const freshVy = now - mouseLastTime > 80 ? 0 : mouseVy;
+        startInertia(freshVx, freshVy);
+      } else if (mouseMode === 'swipe-x') {
+        const totalDx = mouseLastX - mouseStartX;
+        const freshVx = now - mouseLastTime > 80 ? 0 : mouseVx;
+        if (callbacksRef.current.canNavigate && (totalDx > 75 || freshVx > 0.5)) {
+          callbacksRef.current.onPrev();
+        } else if (callbacksRef.current.canNavigate && (totalDx < -75 || freshVx < -0.5)) {
+          callbacksRef.current.onNext();
+        } else if (Math.abs(transformRef.current.x) > 0.5) {
+          animateTo(1, 0, 0, 220);
+        }
+      }
+      mouseMode = 'idle';
+    };
+
+    const handleDoubleClick = (e: MouseEvent) => {
+      if (Date.now() - lastTouchTimeRef.current < 600) return;
+      if ((e.target as HTMLElement | null)?.closest('button, a')) return;
+      toggleDoubleTapZoom(e.clientX, e.clientY);
+    };
+
+    const handleResize = () => {
+      if (transformRef.current.scale > 1.01) {
+        const { maxX, maxY } = getBounds(transformRef.current.scale);
+        transformRef.current.x = clamp(transformRef.current.x, -maxX, maxX);
+        transformRef.current.y = clamp(transformRef.current.y, -maxY, maxY);
+        applyTransform(false);
+      }
+    };
+
+    container.addEventListener('touchstart', handleTouchStart, { passive: false });
+    container.addEventListener('touchmove', handleTouchMove, { passive: false });
+    container.addEventListener('touchend', handleTouchEnd, { passive: true });
+    container.addEventListener('touchcancel', handleTouchEnd, { passive: true });
+    container.addEventListener('wheel', handleWheel, { passive: false });
+    container.addEventListener('gesturestart', handleGestureStart, { passive: false });
+    container.addEventListener('gesturechange', handleGestureChange, { passive: false });
+    container.addEventListener('gestureend', handleGestureEnd, { passive: false });
+    container.addEventListener('mousedown', handleMouseDown);
+    container.addEventListener('dblclick', handleDoubleClick);
+    window.addEventListener('mousemove', handleWindowMouseMove);
+    window.addEventListener('mouseup', handleWindowMouseUp);
+    window.addEventListener('resize', handleResize);
+
+    return () => {
+      cancelAnim();
+      if (settleTimerRef.current !== null) window.clearTimeout(settleTimerRef.current);
+      container.removeEventListener('touchstart', handleTouchStart);
+      container.removeEventListener('touchmove', handleTouchMove);
+      container.removeEventListener('touchend', handleTouchEnd);
+      container.removeEventListener('touchcancel', handleTouchEnd);
+      container.removeEventListener('wheel', handleWheel);
+      container.removeEventListener('gesturestart', handleGestureStart);
+      container.removeEventListener('gesturechange', handleGestureChange);
+      container.removeEventListener('gestureend', handleGestureEnd);
+      container.removeEventListener('mousedown', handleMouseDown);
+      container.removeEventListener('dblclick', handleDoubleClick);
+      window.removeEventListener('mousemove', handleWindowMouseMove);
+      window.removeEventListener('mouseup', handleWindowMouseUp);
+      window.removeEventListener('resize', handleResize);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [photo.filename]);
+
+  return (
+    <motion.div
+      ref={containerRef}
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      transition={{ duration: 0.18 }}
+      onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}
+      className="relative w-full h-full flex items-center justify-center overflow-hidden touch-none select-none z-[102]"
+      style={{ cursor: 'zoom-in', WebkitTouchCallout: 'none' }}
+    >
+      <div
+        ref={stageRef}
+        className="relative w-full h-full flex items-center justify-center origin-center"
+      >
+        <Image
+          src={photo.urls.web}
+          alt="Full view"
+          fill
+          unoptimized
+          className="object-contain pointer-events-none select-none"
+          priority
+          draggable={false}
+          placeholder="blur"
+          blurDataURL={photo.urls.thumb}
+          onLoad={(e) => {
+            const img = e.currentTarget;
+            if (img.naturalWidth && img.naturalHeight) {
+              naturalSizeRef.current = { w: img.naturalWidth, h: img.naturalHeight };
+            }
+          }}
+        />
+      </div>
+    </motion.div>
+  );
+}
+
 // --- ОСНОВНАЯ ГАЛЕРЕЯ ---
 export default function Gallery({ 
   photos, 
@@ -451,10 +1270,9 @@ export default function Gallery({
 }: GalleryProps) {
   const router = useRouter();
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
-  const [zoomScale, setZoomScale] = useState(1);
+  const [isLightboxZoomed, setIsLightboxZoomed] = useState(false);
+  const [zoomResetTick, setZoomResetTick] = useState(0);
   const [showLightboxGuests, setShowLightboxGuests] = useState(false);
-  const lastTapRef = useRef<number>(0);
-  const [panBounds, setPanBounds] = useState({ x: 1000, y: 1000 });
 
   // --- СТЕЙТЫ SMART SEARCH (ИИ ГОСТЕЙ) ---
   const [showGuests, setShowGuests] = useState(false);
@@ -561,9 +1379,6 @@ export default function Gallery({
   };
 
   useEffect(() => {
-    // Вычисляем 80% экрана для комфортного панорамирования без улетания в бесконечность
-    setPanBounds({ x: window.innerWidth * 0.8, y: window.innerHeight * 0.8 });
-    
     // Перехват команд из глобального меню с умной историей
     const handleOpenCart = () => {
       if (!isCartOpen) {
@@ -625,11 +1440,7 @@ export default function Gallery({
     }
     return () => { document.body.style.overflow = ''; };
   }, [selectedIndex]);
-  
-  // === РЕФЫ ДЛЯ МУЛЬТИТАЧА (PINCH-TO-ZOOM) ===
-  const initialTouchDistance = useRef<number | null>(null);
-  const currentScale = useRef<number>(1);
-  
+
 // Стейты уведомлений
   const [showToast, setShowToast] = useState(false);
   const [showCartToast, setShowCartToast] = useState(false);
@@ -916,7 +1727,7 @@ export default function Gallery({
   // === HISTORY API: Умный перехват кнопки Назад ===
   const openLightbox = (index: number) => {
     triggerVibration(10); 
-    setZoomScale(1);
+    setIsLightboxZoomed(false);
     setShowLightboxGuests(false);
     
     window.history.pushState({ lightbox: true }, "");
@@ -938,7 +1749,7 @@ export default function Gallery({
     }
 
     setSelectedIndex(null);
-    setZoomScale(1);
+    setIsLightboxZoomed(false);
     
     if (window.history.state && window.history.state.lightbox) {
       window.history.back();
@@ -956,7 +1767,7 @@ export default function Gallery({
       // 1. Проверяем Lightbox
       if (selectedIndex !== null && !(e.state && e.state.lightbox)) {
         setSelectedIndex(null);
-        setZoomScale(1);
+        setIsLightboxZoomed(false);
       }
 
       // 2. Проверяем Корзину
@@ -1018,26 +1829,20 @@ export default function Gallery({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [selectedIndex, filteredPhotos.length, zoomScale, isSelectionMode, isCartOpen, longPressedIndex, showCollageCreator, generatedCollageUrl]);
+  }, [selectedIndex, filteredPhotos.length, isLightboxZoomed, isSelectionMode, isCartOpen, longPressedIndex, showCollageCreator, generatedCollageUrl]);
 
   const goToNext = () => {
-    if (zoomScale > 1) setZoomScale(1); // Сброс зума при перелистывании
+    if (isLightboxZoomed) setIsLightboxZoomed(false); // Сброс зума при перелистывании
     setShowLightboxGuests(false); // Скрываем сканер при перелистывании
     triggerVibration(10); 
     setSelectedIndex((prev) => (prev! + 1) % filteredPhotos.length);
   };
   
   const goToPrev = () => {
-    if (zoomScale > 1) setZoomScale(1);
+    if (isLightboxZoomed) setIsLightboxZoomed(false);
     setShowLightboxGuests(false); // Скрываем сканер при перелистывании
     triggerVibration(10); 
     setSelectedIndex((prev) => (prev! - 1 + filteredPhotos.length) % filteredPhotos.length);
-  };
-
-  // Функция переключения зума (Double Tap)
-  const toggleZoom = () => {
-    triggerVibration(15);
-    setZoomScale(prev => (prev > 1 ? 1 : 2.5));
   };
 
   if (!photos || photos.length === 0) {
@@ -1952,106 +2757,26 @@ export default function Gallery({
               rel="noopener noreferrer"
               onClick={() => triggerVibration(10)}
               initial={{ opacity: 0, y: -10 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ delay: 0.3, duration: 0.8, ease: "easeOut" }}
-              className="absolute top-8 left-6 md:top-10 md:left-10 z-[105] font-cinzel text-lux-gold/40 hover:text-lux-gold tracking-[0.4em] text-[10px] md:text-xs uppercase transition-all duration-500 drop-shadow-lg whitespace-nowrap"
+              animate={{ opacity: isLightboxZoomed ? 0 : 1, y: 0 }}
+              transition={{ duration: 0.25, ease: "easeOut" }}
+              className={`absolute top-8 left-6 md:top-10 md:left-10 z-[105] font-cinzel text-lux-gold/40 hover:text-lux-gold tracking-[0.4em] text-[10px] md:text-xs uppercase transition-colors duration-500 drop-shadow-lg whitespace-nowrap ${isLightboxZoomed ? 'pointer-events-none' : ''}`}
             >
               Kurginian Premium
             </motion.a>
 
-            {/* Основное фото с поддержкой СВАЙПА И ЗУМА (Multitouch Pinch-to-Zoom Edition) */}
+            {/* Основное фото с движком Apple Photos 120 FPS (Touch + Trackpad + Mouse) */}
             <div className="relative w-full h-full flex items-center justify-center overflow-hidden touch-none">
-              <motion.div
-                key={selectedIndex}
-                initial={{ opacity: 0, scale: 0.95 }}
-                animate={{ 
-                  opacity: 1, 
-                  scale: zoomScale,
-                  x: zoomScale === 1 ? 0 : undefined, // Умный возврат в центр
-                  y: zoomScale === 1 ? 0 : undefined  // Умный возврат в центр
-                }}
-                exit={{ opacity: 0, scale: 0.9 }}
-                transition={{ type: "spring", stiffness: 350, damping: 35 }}
-                drag={true}
-                dragDirectionLock={zoomScale === 1} 
-                // Твоя математика (80% экрана), чтобы object-contain фото не блокировалось, но и не улетало насовсем
-                dragConstraints={zoomScale > 1 ? { left: -panBounds.x, right: panBounds.x, top: -panBounds.y, bottom: panBounds.y } : { left: 0, right: 0, top: 0, bottom: 0 }}
-                dragElastic={zoomScale > 1 ? 0.15 : 0.6}
-                dragMomentum={true}
-                // --- ЛОГИКА PINCH-TO-ZOOM (Два пальца) ---
-                onTouchStart={(e) => {
-                  if (e.touches.length === 2) {
-                    const dx = e.touches[0].clientX - e.touches[1].clientX;
-                    const dy = e.touches[0].clientY - e.touches[1].clientY;
-                    initialTouchDistance.current = Math.hypot(dx, dy);
-                    currentScale.current = zoomScale;
-                  }
-                }}
-                onTouchMove={(e) => {
-                  if (e.touches.length === 2 && initialTouchDistance.current !== null) {
-                    const dx = e.touches[0].clientX - e.touches[1].clientX;
-                    const dy = e.touches[0].clientY - e.touches[1].clientY;
-                    const distance = Math.hypot(dx, dy);
-                    const scaleFactor = distance / initialTouchDistance.current;
-                    // Ограничиваем зум от 1 до 4
-                    const newScale = Math.min(Math.max(1, currentScale.current * scaleFactor), 4);
-                    setZoomScale(newScale);
-                  }
-                }}
-                onTouchEnd={(e) => {
-                  if (e.touches.length < 2) {
-                    initialTouchDistance.current = null;
-                    // Автоматический сброс в центр, если масштаб после щипка близок к 1
-                    if (zoomScale < 1.1) {
-                      setZoomScale(1);
-                    }
-                  }
-                }}
-                // --- ЛОГИКА ДВОЙНОГО ТАПА ---
-                onTap={() => {
-                  const now = Date.now();
-                  if (now - lastTapRef.current < 300) {
-                    toggleZoom();
-                  }
-                  lastTapRef.current = now;
-                }}
-                // --- УМНАЯ ЛОГИКА СВАЙПОВ И ЗАКРЫТИЯ (Intent Detection) ---
-                onDragEnd={(_, info) => {
-                  if (zoomScale === 1) {
-                    // Вычисляем доминирующую ось (намерение пользователя)
-                    const isHorizontal = Math.abs(info.offset.x) > Math.abs(info.offset.y);
-
-                    if (isHorizontal) {
-                      // Строго горизонтальный свайп: игнорируем Y-инерцию
-                      if (info.offset.x > 80 || info.velocity.x > 500) {
-                        goToPrev();
-                      } else if (info.offset.x < -80 || info.velocity.x < -500) {
-                        goToNext();
-                      }
-                    } else {
-                      // Строго вертикальный свайп: логика закрытия
-                      if (Math.abs(info.offset.y) > 120 || Math.abs(info.velocity.y) > 500) {
-                        closeLightbox();
-                      }
-                    }
-                  }
-                }}
-                onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}
-                className="relative w-full h-full flex items-center justify-center z-[102]"
-                style={{ cursor: zoomScale > 1 ? 'move' : 'grab', WebkitTouchCallout: 'none' }}
-              >
-                <Image
-                  src={filteredPhotos[selectedIndex].urls.web}
-                  alt="Full view"
-                  fill
-                  unoptimized
-                  className="object-contain pointer-events-none select-none"
-                  priority
-                  draggable={false}
-                  placeholder="blur" 
-                  blurDataURL={filteredPhotos[selectedIndex].urls.thumb} 
-                />
-              </motion.div>
+              <LightboxZoomCanvas
+                key={`${selectedIndex}-${filteredPhotos[selectedIndex].filename}`}
+                photo={filteredPhotos[selectedIndex]}
+                canNavigate={filteredPhotos.length > 1}
+                onNext={goToNext}
+                onPrev={goToPrev}
+                onClose={closeLightbox}
+                onZoomChange={setIsLightboxZoomed}
+                resetTrigger={zoomResetTick}
+                triggerVibration={triggerVibration}
+              />
 
               {/* 🔥 ТИХАЯ ПРЕДЗАГРУЗКА СОСЕДНИХ ФОТО 🔥 */}
               <div className="hidden">
@@ -2067,21 +2792,46 @@ export default function Gallery({
                 />
               </div>
 
-              {/* Стрелки по бокам (Только для ПК) */}
-              <button onClick={(e) => { e.stopPropagation(); goToPrev(); }} className="hidden md:block absolute left-8 p-4 text-white/30 hover:text-lux-gold transition-all select-none z-[105]">
+              {/* Стрелки по бокам (Только для ПК, скрываются при зуме) */}
+              <button onClick={(e) => { e.stopPropagation(); goToPrev(); }} className={`hidden md:block absolute left-8 p-4 text-white/30 hover:text-lux-gold transition-all select-none z-[105] ${isLightboxZoomed ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}>
                 <svg className="w-12 h-12" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1}>
                   <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 19.5L8.25 12l7.5-7.5" />
                 </svg>
               </button>
-              <button onClick={(e) => { e.stopPropagation(); goToNext(); }} className="hidden md:block absolute right-8 p-4 text-white/30 hover:text-lux-gold transition-all select-none z-[105]">
+              <button onClick={(e) => { e.stopPropagation(); goToNext(); }} className={`hidden md:block absolute right-8 p-4 text-white/30 hover:text-lux-gold transition-all select-none z-[105] ${isLightboxZoomed ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}>
                 <svg className="w-12 h-12" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1}>
                   <path strokeLinecap="round" strokeLinejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" />
                 </svg>
               </button>
             </div>
 
-            {/* НИЖНЯЯ ПАНЕЛЬ ДЕЙСТВИЙ */}
-            <div className="absolute bottom-6 left-0 right-0 flex flex-col items-center gap-4 px-6 z-[110]">
+            {/* Кнопка быстрого сброса зума (появляется только при увеличении) */}
+            <div className="absolute bottom-6 inset-x-0 flex justify-center pointer-events-none z-[120]">
+              <AnimatePresence>
+                {isLightboxZoomed && (
+                  <motion.button
+                    initial={{ opacity: 0, y: 12, scale: 0.9 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: 12, scale: 0.9 }}
+                    transition={{ duration: 0.18 }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      triggerVibration(12);
+                      setZoomResetTick((t) => t + 1);
+                    }}
+                    className="pointer-events-auto flex items-center gap-2 px-4 py-2 rounded-full bg-black/75 backdrop-blur-xl border border-lux-gold/35 text-lux-gold hover:bg-lux-gold hover:text-black transition-colors shadow-[0_8px_30px_rgba(0,0,0,0.65)] active:scale-95"
+                  >
+                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-5.197-5.197m0 0A7.5 7.5 0 105.196 5.196a7.5 7.5 0 0010.607 10.607zM13.5 10.5h-6" />
+                    </svg>
+                    <span className="font-mono text-xs font-bold tracking-wider">1×</span>
+                  </motion.button>
+                )}
+              </AnimatePresence>
+            </div>
+
+            {/* НИЖНЯЯ ПАНЕЛЬ ДЕЙСТВИЙ (плавно скрывается при зуме, как в Apple Photos) */}
+            <div className={`absolute bottom-6 left-0 right-0 flex flex-col items-center gap-4 px-6 z-[110] transition-opacity duration-200 ${isLightboxZoomed ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}>
               
               {/* === ЛОКАТОР ГОСТЕЙ В ФОТОГРАФИИ (Smart In-Photo Search) === */}
               {isVip && guestClusters && filteredPhotos[selectedIndex].cluster_ids && filteredPhotos[selectedIndex].cluster_ids.length > 0 && (
