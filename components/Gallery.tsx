@@ -209,6 +209,12 @@ function FaceBubble({ clusterId, cluster, photos, isSelected, onClick }: { clust
   const transX = (cx / photo.width) * 100;
   const transY = (cy / photo.height) * 100;
 
+  // 5. РЕТИНА-ЧЕТКОСТЬ (Anti-Blur Fix):
+  // Если лицо снято на среднем/общем плане (квадрат кропа < 28% от ширины кадра),
+  // то на 600px миниатюре (thumb) лицо занимает всего 25-45 пикселей и размывается при увеличении.
+  // Для таких кадров берем 2500px оригинал (web) с ленивой загрузкой — резкость выше в 4.2 раза!
+  const avatarSrc = (targetSize / photo.width) < 0.28 ? photo.urls.web : photo.urls.thumb;
+
   return (
     <motion.button
       whileHover={{ scale: 1.05 }}
@@ -219,8 +225,10 @@ function FaceBubble({ clusterId, cluster, photos, isSelected, onClick }: { clust
     >
       {/* Используем абсолютное позиционирование с отрицательным сдвигом для безупречного центрирования */}
       <img 
-        src={photo.urls.thumb} 
+        src={avatarSrc} 
         alt="Guest"
+        loading="lazy"
+        decoding="async"
         className="absolute max-w-none pointer-events-none select-none"
         style={{
           width: `${widthPercent}%`,
