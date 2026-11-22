@@ -343,10 +343,17 @@ export default function StudioAdminPage() {
               setCinemaFiles(metaJson.data.cinema_files || '');
               setCinemaPremiereAt(metaJson.data.cinema_premiere_at || '');
               
-              // Находим оригинальные имена файлов для 3-х обложек (с декодированием URL)
+              // Находим оригинальные имена файлов для 3-х обложек (точное совпадение без ложных срабатываний подстрок)
               const cUrls = metaJson.data.covers || [];
+              const cBaseNames = new Set(
+                cUrls.map((url: string) => {
+                  const clean = decodeURIComponent(url).split('?')[0];
+                  const filePart = clean.split('/').pop() || '';
+                  return filePart.replace(/\.[^/.]+$/, '');
+                })
+              );
               const exactFilenames = fetchedPhotos
-                .filter((p: StudioPhoto) => cUrls.some((url: string) => decodeURIComponent(url).includes(p.filename.split('.')[0])))
+                .filter((p: StudioPhoto) => cBaseNames.has(p.filename.replace(/\.[^/.]+$/, '')))
                 .map((p: StudioPhoto) => p.filename);
               setSelectedCovers(exactFilenames);
               setOriginalCovers(exactFilenames); // Сохраняем исходное состояние для кнопки "Отмена"
@@ -376,6 +383,8 @@ export default function StudioAdminPage() {
       });
       if (res.ok) {
         setProjectPhotos((prev) => prev.filter((p) => p.filename !== filename));
+        setSelectedCovers((prev) => prev.filter((f) => f !== filename));
+        setOriginalCovers((prev) => prev.filter((f) => f !== filename));
       } else {
         alert("Ошибка при удалении.");
       }
@@ -914,7 +923,15 @@ export default function StudioAdminPage() {
                             <input
                               type="number"
                               value={editingProduct.price}
-                              onChange={(e) => setEditingProduct({ ...editingProduct, price: Number(e.target.value) })}
+                              onChange={(e) => {
+                                const newPrice = Number(e.target.value);
+                                const nextSizes = Array.isArray(editingProduct.sizes) && editingProduct.sizes.length > 0
+                                  ? editingProduct.sizes.map((sz: any, i: number) =>
+                                      i === 0 ? { ...sz, price_color: newPrice } : sz
+                                    )
+                                  : [{ label: 'Standard', price_color: newPrice, price_mono: Math.max(0, newPrice - 5) }];
+                                setEditingProduct({ ...editingProduct, price: newPrice, sizes: nextSizes });
+                              }}
                               className="w-full bg-[#111] border border-white/20 p-2.5 text-xs text-lux-gold font-bold outline-none"
                             />
                           </div>
@@ -1114,9 +1131,14 @@ export default function StudioAdminPage() {
                                   type="number"
                                   value={sz.price_color}
                                   onChange={(e) => {
+                                    const newColorPrice = Number(e.target.value);
                                     const next = [...editingProduct.sizes];
-                                    next[sIdx] = { ...sz, price_color: Number(e.target.value) };
-                                    setEditingProduct({ ...editingProduct, sizes: next });
+                                    next[sIdx] = { ...sz, price_color: newColorPrice };
+                                    setEditingProduct({
+                                      ...editingProduct,
+                                      price: sIdx === 0 ? newColorPrice : editingProduct.price,
+                                      sizes: next
+                                    });
                                   }}
                                   placeholder="Цена Покр. 1 (€)"
                                   className="bg-[#111] border border-white/20 p-2 text-xs text-lux-gold"
