@@ -1496,6 +1496,9 @@ export default function ClientPage({ slug, initialMeta }: { slug: string, initia
               <p className="text-xs text-gray-500 mt-12">
                 {t.thanks}
               </p>
+              <p className="text-[10px] text-gray-600 mt-3 uppercase tracking-[0.18em]">
+                KURGINIAN Zokhrab EI • 28 Rue Nobel, 30000 Nîmes • SIRET : 999 405 988 00018
+              </p>
             </motion.div>
             
             {/* МЕНЮ БУРГЕР / КРЕСТИК (Фиксировано СПРАВА СНИЗУ) */}

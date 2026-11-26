@@ -46,11 +46,55 @@ export default function StudioAdminPage() {
   const [cinemaFiles, setCinemaFiles] = useState('');
   const [cinemaPremiereAt, setCinemaPremiereAt] = useState('');
 
-  // === СТЕЙТЫ УПРАВЛЕНИЯ ЗАКАЗАМИ (PRINT, USB BOX & 3D) ===
-  const [activeTab, setActiveTab] = useState<'projects' | 'orders' | 'catalog3d'>('projects');
+  // === СТЕЙТЫ УПРАВЛЕНИЯ ЗАКАЗАМИ (PRINT, USB BOX & 3D) И ФИНАНСАМИ ===
+  const [activeTab, setActiveTab] = useState<'projects' | 'orders' | 'catalog3d' | 'finance'>('projects');
   const [ordersData, setOrdersData] = useState<{ print_orders: any[]; usb_orders: any[]; sculpture_orders?: any[] }>({ print_orders: [], usb_orders: [], sculpture_orders: [] });
   const [isLoadingOrders, setIsLoadingOrders] = useState(false);
   const [generatingZipId, setGeneratingZipId] = useState<string | null>(null);
+
+  // === СТЕЙТЫ ФРАНЦУЗСКОЙ ОТЧЁТНОСТИ (LIVRE DES RECETTES, URSSAF, E-REPORTING) ===
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const [financeYear, setFinanceYear] = useState<number>(new Date().getFullYear());
+  const [financePeriodMode, setFinancePeriodMode] = useState<'all' | 'month' | 'bimester'>('all');
+  const [financeMonth, setFinanceMonth] = useState<number>(new Date().getMonth() + 1);
+  const [financeBimester, setFinanceBimester] = useState<number>(Math.floor(new Date().getMonth() / 2) + 1);
+  const [financeCategory, setFinanceCategory] = useState<string>('');
+  const [financeData, setFinanceData] = useState<{
+    invoices: any[];
+    summary: {
+      total_gross: number;
+      bic_service: number;
+      bic_vente: number;
+      count: number;
+      factures_count: number;
+      avoirs_count: number;
+      number_range: string;
+    };
+    available_years: number[];
+    legal_entity?: { legal_name: string; siret: string; naf: string; current_vat_mention: string };
+    r2_privacy_mode?: string;
+  } | null>(null);
+  const [isLoadingFinance, setIsLoadingFinance] = useState(false);
+  const [downloadingPdfNum, setDownloadingPdfNum] = useState<string | null>(null);
+  const [exportingType, setExportingType] = useState<string | null>(null);
+  const [showManualForm, setShowManualForm] = useState(false);
+  const [isSubmittingManual, setIsSubmittingManual] = useState(false);
+  const [manualForm, setManualForm] = useState({
+    invoice_type: 'FACTURE',
+    category: 'BIC_SERVICE',
+    payment_method: 'Virement bancaire',
+    payment_date: todayIso,
+    issue_date: todayIso,
+    client_name: '',
+    client_email: '',
+    client_address: '',
+    description: '',
+    amount_gross: '',
+    related_invoice_number: '',
+    deposit_amount: '',
+    shipping_amount: '0',
+    send_telegram: true,
+  });
 
   // === СТЕЙТЫ УПРАВЛЕНИЯ 3D-МАГАЗИНОМ (КАТЕГОРИИ, АКЦИИ, ТОВАРЫ) ===
   const [catalog3D, setCatalog3D] = useState<any>({
@@ -116,6 +160,7 @@ export default function StudioAdminPage() {
         sessionStorage.setItem('super_admin_pwd', pwd);
         fetchOrdersData(pwd);
         fetch3DCatalog();
+        fetchFinanceData(pwd);
       } else {
         setError('Неверный мастер-пароль');
         sessionStorage.removeItem('super_admin_pwd');
@@ -162,6 +207,212 @@ export default function StudioAdminPage() {
       }
     } catch (e) {
       console.error("Ошибка загрузки 3D каталога:", e);
+    }
+  };
+
+  // === ЗАГРУЗКА БУХГАЛТЕРИИ (LIVRE DES RECETTES) ===
+  const fetchFinanceData = async (
+    pwdOverride?: string,
+    filterOverride?: {
+      year?: number;
+      periodMode?: 'all' | 'month' | 'bimester';
+      month?: number;
+      bimester?: number;
+      category?: string;
+    }
+  ) => {
+    const pwd = pwdOverride || sessionStorage.getItem('super_admin_pwd');
+    if (!pwd) return;
+    setIsLoadingFinance(true);
+    try {
+      const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
+      const yr = filterOverride?.year ?? financeYear;
+      const mode = filterOverride?.periodMode ?? financePeriodMode;
+      const mo = filterOverride?.month ?? financeMonth;
+      const bim = filterOverride?.bimester ?? financeBimester;
+      const cat = filterOverride?.category ?? financeCategory;
+
+      const payload: Record<string, any> = {
+        password: pwd,
+        year: yr,
+      };
+      if (mode === 'month') payload.month = mo;
+      if (mode === 'bimester') payload.bimester = bim;
+      if (cat) payload.category = cat;
+
+      const res = await fetch(`${apiUrl}/api/admin/accounting/list`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) {
+        const json = await res.json();
+        if (json.status === 'success' && json.data) {
+          setFinanceData(json.data);
+        }
+      }
+    } catch (e) {
+      console.error("Ошибка загрузки финансов:", e);
+    } finally {
+      setIsLoadingFinance(false);
+    }
+  };
+
+  const handleDownloadInvoicePdf = async (invoiceNumber: string) => {
+    const pwd = sessionStorage.getItem('super_admin_pwd');
+    if (!pwd || downloadingPdfNum) return;
+    setDownloadingPdfNum(invoiceNumber);
+    try {
+      const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
+      const res = await fetch(`${apiUrl}/api/admin/accounting/invoice-pdf`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: pwd, invoice_number: invoiceNumber }),
+      });
+      if (!res.ok) {
+        alert("Не удалось загрузить PDF-счёт.");
+        return;
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `${invoiceNumber}.pdf`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    } catch (e) {
+      alert("Ошибка сети при скачивании PDF.");
+    } finally {
+      setDownloadingPdfNum(null);
+    }
+  };
+
+  const handleExportAccounting = async (exportType: 'livre_csv' | 'livre_pdf' | 'ereporting_csv' | 'ereporting_pdf') => {
+    const pwd = sessionStorage.getItem('super_admin_pwd');
+    if (!pwd || exportingType) return;
+    setExportingType(exportType);
+    try {
+      const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
+      const payload: Record<string, any> = {
+        password: pwd,
+        export_type: exportType,
+        year: financeYear,
+      };
+      if (financePeriodMode === 'month') payload.month = financeMonth;
+      if (financePeriodMode === 'bimester') payload.bimester = financeBimester;
+
+      const res = await fetch(`${apiUrl}/api/admin/accounting/export`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        alert("Ошибка формирования отчёта.");
+        return;
+      }
+      const blob = await res.blob();
+      const ext = exportType.endsWith('pdf') ? 'pdf' : 'csv';
+      const prefix = exportType.startsWith('livre') ? 'KURGINIAN_Livre_des_recettes' : 'KURGINIAN_eReporting_B2C';
+      const suffix =
+        financePeriodMode === 'month'
+          ? `${financeYear}-${String(financeMonth).padStart(2, '0')}`
+          : financePeriodMode === 'bimester'
+          ? `${financeYear}_B${financeBimester}`
+          : `${financeYear}`;
+
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `${prefix}_${suffix}.${ext}`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    } catch (e) {
+      alert("Ошибка сети при экспорте отчёта.");
+    } finally {
+      setExportingType(null);
+    }
+  };
+
+  const handleCreateManualInvoice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const pwd = sessionStorage.getItem('super_admin_pwd');
+    if (!pwd || isSubmittingManual) return;
+
+    const amountNum = parseFloat(String(manualForm.amount_gross).replace(',', '.'));
+    if (isNaN(amountNum) || amountNum === 0) {
+      alert("Введите корректную сумму (EUR).");
+      return;
+    }
+    if (!manualForm.client_name.trim() || !manualForm.description.trim()) {
+      alert("Заполните имя клиента и описание услуги/товара.");
+      return;
+    }
+    if (manualForm.invoice_type === 'AVOIR' && !manualForm.related_invoice_number.trim()) {
+      alert("Для возврата (AVOIR) обязательно укажите номер исходного счёта (например, FAC-2026-0001).");
+      return;
+    }
+
+    setIsSubmittingManual(true);
+    try {
+      const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
+      const payload: Record<string, any> = {
+        password: pwd,
+        invoice_type: manualForm.invoice_type,
+        category: manualForm.category,
+        payment_method: manualForm.payment_method,
+        payment_date: manualForm.payment_date,
+        issue_date: manualForm.issue_date || manualForm.payment_date,
+        client_name: manualForm.client_name.trim(),
+        client_email: manualForm.client_email.trim(),
+        client_address: manualForm.client_address.trim(),
+        description: manualForm.description.trim(),
+        amount_gross: amountNum,
+        related_invoice_number: manualForm.related_invoice_number.trim() || null,
+        shipping_amount: parseFloat(String(manualForm.shipping_amount || '0').replace(',', '.')) || 0,
+        send_telegram: manualForm.send_telegram,
+      };
+      if (manualForm.invoice_type === 'FACTURE_SOLDE' && manualForm.deposit_amount.trim()) {
+        const depNum = parseFloat(manualForm.deposit_amount.replace(',', '.'));
+        if (!isNaN(depNum) && depNum > 0) payload.deposit_amount = depNum;
+      }
+
+      const res = await fetch(`${apiUrl}/api/admin/accounting/manual`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        alert(json?.detail || "Ошибка создания счёта.");
+        return;
+      }
+      alert(`Документ ${json.invoice?.invoice_number} успешно выпущен и добавлен в Livre des recettes!`);
+      setShowManualForm(false);
+      setManualForm({
+        invoice_type: 'FACTURE',
+        category: 'BIC_SERVICE',
+        payment_method: 'Virement bancaire',
+        payment_date: todayIso,
+        issue_date: todayIso,
+        client_name: '',
+        client_email: '',
+        client_address: '',
+        description: '',
+        amount_gross: '',
+        related_invoice_number: '',
+        deposit_amount: '',
+        shipping_amount: '0',
+        send_telegram: true,
+      });
+      fetchFinanceData(pwd);
+    } catch (err) {
+      alert("Ошибка сети при создании счёта.");
+    } finally {
+      setIsSubmittingManual(false);
     }
   };
 
@@ -693,6 +944,26 @@ export default function StudioAdminPage() {
                   >
                     3D Shop Catalog ({(catalog3D.products || []).length})
                   </button>
+                  <button
+                    onClick={() => {
+                      setActiveTab('finance');
+                      fetchFinanceData();
+                    }}
+                    className={`px-5 py-2.5 text-xs font-bold uppercase tracking-widest transition-all rounded-sm flex items-center gap-2 ${
+                      activeTab === 'finance'
+                        ? 'bg-lux-gold text-black shadow-gold-glow'
+                        : 'bg-[#0f0f0f] text-gray-400 border border-white/10 hover:text-white'
+                    }`}
+                  >
+                    <span>Финансы (URSSAF)</span>
+                    {financeData?.summary?.count ? (
+                      <span className={`px-2 py-0.5 text-[10px] rounded-full font-mono font-bold ${
+                        activeTab === 'finance' ? 'bg-black text-lux-gold' : 'bg-white/10 text-lux-gold'
+                      }`}>
+                        {financeData.summary.count}
+                      </span>
+                    ) : null}
+                  </button>
                 </div>
 
                 {activeTab === 'orders' && (
@@ -706,9 +977,574 @@ export default function StudioAdminPage() {
                     {isLoadingOrders ? 'Refreshing...' : '↻ Refresh Orders'}
                   </button>
                 )}
+
+                {activeTab === 'finance' && (
+                  <button
+                    onClick={() => fetchFinanceData()}
+                    className="text-xs text-lux-gold hover:text-white uppercase tracking-widest font-mono"
+                  >
+                    {isLoadingFinance ? 'Загрузка...' : '↻ Обновить книгу'}
+                  </button>
+                )}
               </div>
 
-              {activeTab === 'catalog3d' ? (
+              {activeTab === 'finance' ? (
+                <div className="space-y-8">
+                  {/* === 1. ЮРИДИЧЕСКАЯ ШАПКА И KPI ДЛЯ URSSAF === */}
+                  <div className="bg-[#0f0f0f] border border-lux-gold/30 p-6 rounded-sm">
+                    <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-5 mb-6 border-b border-white/10">
+                      <div>
+                        <h3 className="font-cinzel text-lg text-lux-gold uppercase tracking-widest">
+                          Livre des Recettes & Facturation — KURGINIAN ZOKHRAB EI
+                        </h3>
+                        <p className="text-[11px] text-gray-400 font-mono mt-1">
+                          SIRET 999 405 988 00018 • NAF 7420Z • {financeData?.legal_entity?.current_vat_mention || 'TVA non applicable, art. 293 B du CGI'}
+                        </p>
+                      </div>
+                      <button
+                        onClick={() => setShowManualForm((v) => !v)}
+                        className="px-5 py-3 bg-lux-gold text-black font-bold text-xs uppercase tracking-widest hover:bg-white transition-all shadow-gold-glow shrink-0"
+                      >
+                        {showManualForm ? '✕ Скрыть форму' : '+ Добавить оплату / Доплату / AVOIR'}
+                      </button>
+                    </div>
+
+                    {/* KPI карточки */}
+                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+                      <div className="bg-black/60 border border-lux-gold/30 p-4">
+                        <div className="text-[10px] text-gray-400 uppercase tracking-widest mb-1">Итого брутто (URSSAF)</div>
+                        <div className="font-cinzel text-2xl text-lux-gold font-bold">
+                          {(financeData?.summary?.total_gross ?? 0).toFixed(2)} €
+                        </div>
+                        <div className="text-[10px] text-gray-500 font-mono mt-1">До вычета комиссии Stripe</div>
+                      </div>
+                      <div className="bg-black/60 border border-white/10 p-4">
+                        <div className="text-[10px] text-gray-400 uppercase tracking-widest mb-1">Prestations BIC (Услуги)</div>
+                        <div className="font-cinzel text-2xl text-white font-bold">
+                          {(financeData?.summary?.bic_service ?? 0).toFixed(2)} €
+                        </div>
+                        <div className="text-[10px] text-gray-500 font-mono mt-1">Бронь дат, VIP-продления, съёмки</div>
+                      </div>
+                      <div className="bg-black/60 border border-white/10 p-4">
+                        <div className="text-[10px] text-gray-400 uppercase tracking-widest mb-1">Vente BIC (Товары)</div>
+                        <div className="font-cinzel text-2xl text-white font-bold">
+                          {(financeData?.summary?.bic_vente ?? 0).toFixed(2)} €
+                        </div>
+                        <div className="text-[10px] text-gray-500 font-mono mt-1">Печать, USB Box, 3D + доставка</div>
+                      </div>
+                      <div className="bg-black/60 border border-white/10 p-4">
+                        <div className="text-[10px] text-gray-400 uppercase tracking-widest mb-1">Документов в периоде</div>
+                        <div className="font-cinzel text-2xl text-white font-bold">
+                          {financeData?.summary?.count ?? 0}
+                        </div>
+                        <div className="text-[10px] text-lux-gold/80 font-mono mt-1 truncate">
+                          {financeData?.summary?.number_range || '—'}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Фильтры периода + Кнопки экспорта */}
+                    <div className="flex flex-wrap items-end justify-between gap-4 pt-4 border-t border-white/10">
+                      <div className="flex flex-wrap items-end gap-3">
+                        <div>
+                          <label className="block text-[10px] text-gray-500 uppercase mb-1">Год</label>
+                          <select
+                            value={financeYear}
+                            onChange={(e) => {
+                              const nextY = Number(e.target.value);
+                              setFinanceYear(nextY);
+                              fetchFinanceData(undefined, { year: nextY });
+                            }}
+                            className="bg-black border border-white/20 px-3 py-2 text-xs text-white font-mono outline-none"
+                          >
+                            {(financeData?.available_years || [new Date().getFullYear(), 2026]).map((yr) => (
+                              <option key={yr} value={yr}>{yr}</option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="block text-[10px] text-gray-500 uppercase mb-1">Период</label>
+                          <select
+                            value={financePeriodMode}
+                            onChange={(e) => {
+                              const mode = e.target.value as 'all' | 'month' | 'bimester';
+                              setFinancePeriodMode(mode);
+                              fetchFinanceData(undefined, { periodMode: mode });
+                            }}
+                            className="bg-black border border-white/20 px-3 py-2 text-xs text-white font-mono outline-none"
+                          >
+                            <option value="all">Весь год</option>
+                            <option value="month">По месяцу (URSSAF)</option>
+                            <option value="bimester">По биместру (e-Reporting)</option>
+                          </select>
+                        </div>
+
+                        {financePeriodMode === 'month' && (
+                          <div>
+                            <label className="block text-[10px] text-gray-500 uppercase mb-1">Месяц</label>
+                            <select
+                              value={financeMonth}
+                              onChange={(e) => {
+                                const mo = Number(e.target.value);
+                                setFinanceMonth(mo);
+                                fetchFinanceData(undefined, { month: mo });
+                              }}
+                              className="bg-black border border-white/20 px-3 py-2 text-xs text-white font-mono outline-none"
+                            >
+                              {['01 Янв', '02 Фев', '03 Мар', '04 Апр', '05 Май', '06 Июн', '07 Июл', '08 Авг', '09 Сен', '10 Окт', '11 Ноя', '12 Дек'].map((lbl, idx) => (
+                                <option key={idx + 1} value={idx + 1}>{lbl}</option>
+                              ))}
+                            </select>
+                          </div>
+                        )}
+
+                        {financePeriodMode === 'bimester' && (
+                          <div>
+                            <label className="block text-[10px] text-gray-500 uppercase mb-1">Биместр (Abby)</label>
+                            <select
+                              value={financeBimester}
+                              onChange={(e) => {
+                                const bim = Number(e.target.value);
+                                setFinanceBimester(bim);
+                                fetchFinanceData(undefined, { bimester: bim });
+                              }}
+                              className="bg-black border border-white/20 px-3 py-2 text-xs text-white font-mono outline-none"
+                            >
+                              <option value={1}>B1: Янв — Фев</option>
+                              <option value={2}>B2: Мар — Апр</option>
+                              <option value={3}>B3: Май — Июн</option>
+                              <option value={4}>B4: Июл — Авг</option>
+                              <option value={5}>B5: Сен — Окт</option>
+                              <option value={6}>B6: Ноя — Дек</option>
+                            </select>
+                          </div>
+                        )}
+
+                        <div>
+                          <label className="block text-[10px] text-gray-500 uppercase mb-1">Категория</label>
+                          <select
+                            value={financeCategory}
+                            onChange={(e) => {
+                              const cat = e.target.value;
+                              setFinanceCategory(cat);
+                              fetchFinanceData(undefined, { category: cat });
+                            }}
+                            className="bg-black border border-white/20 px-3 py-2 text-xs text-white font-mono outline-none"
+                          >
+                            <option value="">Все категории</option>
+                            <option value="BIC_SERVICE">BIC_SERVICE (Услуги)</option>
+                            <option value="BIC_VENTE">BIC_VENTE (Товары)</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      {/* Кнопки выгрузки официальных отчётов */}
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          onClick={() => handleExportAccounting('livre_csv')}
+                          disabled={!!exportingType}
+                          className="px-3.5 py-2 bg-white/10 hover:bg-lux-gold hover:text-black text-white text-[11px] font-bold uppercase tracking-wider transition-all disabled:opacity-50"
+                        >
+                          {exportingType === 'livre_csv' ? '...' : '⬇ Livre CSV'}
+                        </button>
+                        <button
+                          onClick={() => handleExportAccounting('livre_pdf')}
+                          disabled={!!exportingType}
+                          className="px-3.5 py-2 bg-white/10 hover:bg-lux-gold hover:text-black text-white text-[11px] font-bold uppercase tracking-wider transition-all disabled:opacity-50"
+                        >
+                          {exportingType === 'livre_pdf' ? '...' : '⬇ Livre PDF'}
+                        </button>
+                        <button
+                          onClick={() => handleExportAccounting('ereporting_csv')}
+                          disabled={!!exportingType}
+                          className="px-3.5 py-2 border border-lux-gold/50 text-lux-gold hover:bg-lux-gold hover:text-black text-[11px] font-bold uppercase tracking-wider transition-all disabled:opacity-50"
+                        >
+                          {exportingType === 'ereporting_csv' ? '...' : '⬇ e-Reporting CSV'}
+                        </button>
+                        <button
+                          onClick={() => handleExportAccounting('ereporting_pdf')}
+                          disabled={!!exportingType}
+                          className="px-3.5 py-2 border border-lux-gold/50 text-lux-gold hover:bg-lux-gold hover:text-black text-[11px] font-bold uppercase tracking-wider transition-all disabled:opacity-50"
+                        >
+                          {exportingType === 'ereporting_pdf' ? '...' : '⬇ e-Reporting PDF'}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* === 2. ФОРМА РУЧНОГО ВВОДА (VIREMENT / ESPÈCES / SOLDE / AVOIR / РЕТРО 2026) === */}
+                  {showManualForm && (
+                    <form onSubmit={handleCreateManualInvoice} className="bg-black border-2 border-lux-gold p-6 rounded-sm space-y-5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
+                        <div>
+                          <h4 className="font-cinzel text-base text-lux-gold uppercase tracking-widest">
+                            Выпуск официального документа (Сквозная нумерация)
+                          </h4>
+                          <p className="text-[11px] text-gray-400 font-mono mt-0.5">
+                            Поддержка банковских переводов, наличных, доплат (FACTURE_SOLDE), возвратов (AVOIR) и ретроспективных записей за 2026 год.
+                          </p>
+                        </div>
+                        <button type="button" onClick={() => setShowManualForm(false)} className="text-gray-400 hover:text-white text-xs">
+                          ✕ Закрыть
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+                        <div>
+                          <label className="block text-[10px] text-gray-400 uppercase mb-1">Тип документа</label>
+                          <select
+                            value={manualForm.invoice_type}
+                            onChange={(e) => setManualForm({ ...manualForm, invoice_type: e.target.value })}
+                            className="w-full bg-[#111] border border-white/20 p-2.5 text-xs text-lux-gold font-bold outline-none"
+                          >
+                            <option value="FACTURE">FACTURE (Полный счёт)</option>
+                            <option value="FACTURE_ACOMPTE">FACTURE_ACOMPTE (Аванс)</option>
+                            <option value="FACTURE_SOLDE">FACTURE_SOLDE (Доплата)</option>
+                            <option value="AVOIR">AVOIR (Возврат / Кредит-нота)</option>
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="block text-[10px] text-gray-400 uppercase mb-1">Категория URSSAF</label>
+                          <select
+                            value={manualForm.category}
+                            onChange={(e) => setManualForm({ ...manualForm, category: e.target.value })}
+                            className="w-full bg-[#111] border border-white/20 p-2.5 text-xs text-white outline-none"
+                          >
+                            <option value="BIC_SERVICE">BIC_SERVICE (Фото/видео услуги)</option>
+                            <option value="BIC_VENTE">BIC_VENTE (Продажа товаров)</option>
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="block text-[10px] text-gray-400 uppercase mb-1">Способ оплаты</label>
+                          <select
+                            value={manualForm.payment_method}
+                            onChange={(e) => setManualForm({ ...manualForm, payment_method: e.target.value })}
+                            className="w-full bg-[#111] border border-white/20 p-2.5 text-xs text-white outline-none"
+                          >
+                            <option value="Virement bancaire">Virement bancaire (Перевод)</option>
+                            <option value="Espèces">Espèces (Наличные)</option>
+                            <option value="Chèque">Chèque (Чек)</option>
+                            <option value="Carte bancaire (Stripe)">Carte bancaire (Stripe)</option>
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="block text-[10px] text-lux-gold uppercase font-bold mb-1">
+                            {manualForm.invoice_type === 'AVOIR'
+                              ? 'Сумма возврата (€, станет отрицат.)'
+                              : manualForm.invoice_type === 'FACTURE_SOLDE'
+                              ? 'Сумма доплаты к получению (€)'
+                              : 'Сумма брутто (€, с доставкой)'}
+                          </label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            required
+                            value={manualForm.amount_gross}
+                            onChange={(e) => setManualForm({ ...manualForm, amount_gross: e.target.value })}
+                            placeholder="1500.00"
+                            className="w-full bg-[#111] border border-lux-gold/50 p-2.5 text-xs text-lux-gold font-bold outline-none"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+                        <div>
+                          <label className="block text-[10px] text-gray-400 uppercase mb-1">Дата оплаты (Encaissement)</label>
+                          <input
+                            type="date"
+                            required
+                            value={manualForm.payment_date}
+                            onChange={(e) => setManualForm({ ...manualForm, payment_date: e.target.value })}
+                            className="w-full bg-[#111] border border-white/20 p-2.5 text-xs text-white font-mono outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-gray-400 uppercase mb-1">Дата выставления (Émission)</label>
+                          <input
+                            type="date"
+                            required
+                            value={manualForm.issue_date}
+                            onChange={(e) => setManualForm({ ...manualForm, issue_date: e.target.value })}
+                            className="w-full bg-[#111] border border-white/20 p-2.5 text-xs text-white font-mono outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-gray-400 uppercase mb-1">
+                            Связанный счёт {manualForm.invoice_type === 'AVOIR' ? '*' : '(для Solde / Avoir)'}
+                          </label>
+                          <input
+                            type="text"
+                            value={manualForm.related_invoice_number}
+                            onChange={(e) => setManualForm({ ...manualForm, related_invoice_number: e.target.value })}
+                            placeholder="FAC-2026-0001"
+                            list="existing-invoices-list"
+                            className="w-full bg-[#111] border border-white/20 p-2.5 text-xs text-lux-gold font-mono outline-none"
+                          />
+                          <datalist id="existing-invoices-list">
+                            {(financeData?.invoices || [])
+                              .filter((inv) => inv.invoice_type !== 'AVOIR')
+                              .map((inv) => (
+                                <option key={inv.invoice_number} value={inv.invoice_number}>
+                                  {inv.invoice_number} — {inv.client_name} ({inv.amount_gross}€)
+                                </option>
+                              ))}
+                          </datalist>
+                        </div>
+                        {manualForm.invoice_type === 'FACTURE_SOLDE' ? (
+                          <div>
+                            <label className="block text-[10px] text-gray-400 uppercase mb-1">Ранее внесённый аванс (€, авто)</label>
+                            <input
+                              type="number"
+                              step="0.01"
+                              value={manualForm.deposit_amount}
+                              onChange={(e) => setManualForm({ ...manualForm, deposit_amount: e.target.value })}
+                              placeholder="Подтянется из аванса"
+                              className="w-full bg-[#111] border border-white/20 p-2.5 text-xs text-white outline-none"
+                            />
+                          </div>
+                        ) : (
+                          <div>
+                            <label className="block text-[10px] text-gray-400 uppercase mb-1">В т.ч. доставка (€, опц.)</label>
+                            <input
+                              type="number"
+                              step="0.01"
+                              value={manualForm.shipping_amount}
+                              onChange={(e) => setManualForm({ ...manualForm, shipping_amount: e.target.value })}
+                              placeholder="0"
+                              className="w-full bg-[#111] border border-white/20 p-2.5 text-xs text-white outline-none"
+                            />
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                        <div>
+                          <label className="block text-[10px] text-gray-400 uppercase mb-1">ФИО клиента *</label>
+                          <input
+                            type="text"
+                            required
+                            value={manualForm.client_name}
+                            onChange={(e) => setManualForm({ ...manualForm, client_name: e.target.value })}
+                            placeholder="Jean Dupont"
+                            className="w-full bg-[#111] border border-white/20 p-2.5 text-xs text-white outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-gray-400 uppercase mb-1">Email клиента</label>
+                          <input
+                            type="email"
+                            value={manualForm.client_email}
+                            onChange={(e) => setManualForm({ ...manualForm, client_email: e.target.value })}
+                            placeholder="client@email.fr"
+                            className="w-full bg-[#111] border border-white/20 p-2.5 text-xs text-white outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-gray-400 uppercase mb-1">Адрес клиента (обязательно от 25€)</label>
+                          <input
+                            type="text"
+                            value={manualForm.client_address}
+                            onChange={(e) => setManualForm({ ...manualForm, client_address: e.target.value })}
+                            placeholder="12 Avenue Jean Jaurès, 30000 Nîmes, FR"
+                            className="w-full bg-[#111] border border-white/20 p-2.5 text-xs text-white outline-none"
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-[10px] text-gray-400 uppercase mb-1">Описание услуги / товара (для PDF-счёта) *</label>
+                        <input
+                          type="text"
+                          required
+                          value={manualForm.description}
+                          onChange={(e) => setManualForm({ ...manualForm, description: e.target.value })}
+                          placeholder="Reportage photo & vidéo mariage — Forfait IV (12/06/2026, Nîmes)"
+                          className="w-full bg-[#111] border border-white/20 p-2.5 text-xs text-white outline-none"
+                        />
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-4 pt-3 border-t border-white/10">
+                        <label className="flex items-center gap-2 text-xs text-gray-300 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={manualForm.send_telegram}
+                            onChange={(e) => setManualForm({ ...manualForm, send_telegram: e.target.checked })}
+                            className="accent-[#D4AF37]"
+                          />
+                          <span>Отправить PDF-копию в Telegram сразу после выпуска</span>
+                        </label>
+                        <div className="flex items-center gap-3">
+                          <span className="text-[10px] text-amber-400/80 font-mono">
+                            ⚠ Запись неизменяема (закон Франции)
+                          </span>
+                          <button
+                            type="submit"
+                            disabled={isSubmittingManual}
+                            className="px-6 py-2.5 bg-lux-gold text-black font-bold text-xs uppercase tracking-widest hover:bg-white transition-all disabled:opacity-50"
+                          >
+                            {isSubmittingManual ? 'Выпуск PDF...' : 'Выпустить счёт и записать'}
+                          </button>
+                        </div>
+                      </div>
+                    </form>
+                  )}
+
+                  {/* === 3. ОФИЦИАЛЬНАЯ ТАБЛИЦА КНИГИ ДОХОДОВ (LIVRE DES RECETTES) === */}
+                  <div className="bg-[#0f0f0f] border border-white/10 rounded-sm overflow-hidden">
+                    <div className="px-6 py-4 border-b border-white/10 flex items-center justify-between">
+                      <span className="text-xs font-cinzel uppercase tracking-widest text-white">
+                        Реестр счетов и оплат ({financeData?.invoices?.length || 0})
+                      </span>
+                      <span className="text-[10px] font-mono text-gray-500">
+                        PDF отдаются строго через авторизованный бэкенд (Zero-CDN PII)
+                      </span>
+                    </div>
+
+                    {!financeData || financeData.invoices.length === 0 ? (
+                      <div className="p-10 text-center text-gray-500 font-mono text-xs">
+                        {isLoadingFinance ? 'Загрузка книги доходов...' : 'В выбранном периоде записей пока нет.'}
+                      </div>
+                    ) : (
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left border-collapse text-xs">
+                          <thead>
+                            <tr className="border-b border-white/10 bg-black/50 text-[10px] text-gray-400 uppercase tracking-wider font-mono">
+                              <th className="py-3 px-4">№ Документа</th>
+                              <th className="py-3 px-4">Оплата</th>
+                              <th className="py-3 px-4">Клиент</th>
+                              <th className="py-3 px-4">Назначение</th>
+                              <th className="py-3 px-4">Категория</th>
+                              <th className="py-3 px-4">Способ</th>
+                              <th className="py-3 px-4 text-right">Брутто (€)</th>
+                              <th className="py-3 px-4 text-right">Действия</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-white/5">
+                            {financeData.invoices.map((inv: any) => {
+                              const isAvoir = inv.invoice_type === 'AVOIR';
+                              const isAcompte = inv.invoice_type === 'FACTURE_ACOMPTE';
+                              return (
+                                <tr key={inv.invoice_number} className="hover:bg-white/[0.03] transition-colors">
+                                  <td className="py-3.5 px-4 font-mono whitespace-nowrap">
+                                    <div className={`font-bold ${isAvoir ? 'text-red-400' : 'text-lux-gold'}`}>
+                                      {inv.invoice_number}
+                                    </div>
+                                    <div className="text-[9px] text-gray-500 uppercase">
+                                      {inv.invoice_type}
+                                      {inv.related_invoice_number ? ` → ${inv.related_invoice_number}` : ''}
+                                    </div>
+                                  </td>
+                                  <td className="py-3.5 px-4 font-mono text-gray-300 whitespace-nowrap">
+                                    <div>{inv.payment_date}</div>
+                                    {inv.issue_date !== inv.payment_date && (
+                                      <div className="text-[9px] text-gray-500">вып. {inv.issue_date}</div>
+                                    )}
+                                  </td>
+                                  <td className="py-3.5 px-4 max-w-[180px]">
+                                    <div className="font-semibold text-white truncate">{inv.client_name}</div>
+                                    {inv.client_email && (
+                                      <div className="text-[10px] text-gray-500 font-mono truncate">{inv.client_email}</div>
+                                    )}
+                                  </td>
+                                  <td className="py-3.5 px-4 max-w-[260px]">
+                                    <div className="text-gray-300 line-clamp-2">{inv.description}</div>
+                                  </td>
+                                  <td className="py-3.5 px-4 whitespace-nowrap">
+                                    <span
+                                      className={`px-2 py-0.5 text-[10px] font-mono rounded-sm border ${
+                                        inv.category === 'BIC_SERVICE'
+                                          ? 'bg-blue-500/10 text-blue-300 border-blue-500/30'
+                                          : 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+                                      }`}
+                                    >
+                                      {inv.category}
+                                    </span>
+                                  </td>
+                                  <td className="py-3.5 px-4 text-gray-400 whitespace-nowrap text-[11px]">
+                                    {inv.payment_method}
+                                  </td>
+                                  <td className={`py-3.5 px-4 text-right font-mono font-bold whitespace-nowrap ${isAvoir ? 'text-red-400' : 'text-white'}`}>
+                                    {Number(inv.amount_gross).toFixed(2)} €
+                                  </td>
+                                  <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                                    <div className="flex items-center justify-end gap-1.5">
+                                      <button
+                                        onClick={() => handleDownloadInvoicePdf(inv.invoice_number)}
+                                        disabled={downloadingPdfNum === inv.invoice_number}
+                                        className="px-2.5 py-1.5 bg-lux-gold/15 border border-lux-gold/40 text-lux-gold hover:bg-lux-gold hover:text-black text-[10px] font-bold uppercase tracking-wider transition-all"
+                                      >
+                                        {downloadingPdfNum === inv.invoice_number ? '...' : 'PDF'}
+                                      </button>
+                                      {isAcompte && (
+                                        <button
+                                          onClick={() => {
+                                            setManualForm({
+                                              invoice_type: 'FACTURE_SOLDE',
+                                              category: inv.category,
+                                              payment_method: 'Virement bancaire',
+                                              payment_date: todayIso,
+                                              issue_date: todayIso,
+                                              client_name: inv.client_name || '',
+                                              client_email: inv.client_email || '',
+                                              client_address: inv.client_address || '',
+                                              description: (inv.description || '').replace(/^Acompte\s*[—-]\s*/i, ''),
+                                              amount_gross: '',
+                                              related_invoice_number: inv.invoice_number,
+                                              deposit_amount: String(Math.abs(Number(inv.amount_gross))),
+                                              shipping_amount: '0',
+                                              send_telegram: true,
+                                            });
+                                            setShowManualForm(true);
+                                          }}
+                                          className="px-2 py-1.5 border border-white/20 text-gray-300 hover:border-lux-gold hover:text-lux-gold text-[10px] font-mono uppercase transition-all"
+                                          title="Оформить счёт на доплату (FACTURE_SOLDE) к этому авансу"
+                                        >
+                                          +Solde
+                                        </button>
+                                      )}
+                                      {!isAvoir && (
+                                        <button
+                                          onClick={() => {
+                                            setManualForm({
+                                              invoice_type: 'AVOIR',
+                                              category: inv.category,
+                                              payment_method: inv.payment_method || 'Carte bancaire (Stripe)',
+                                              payment_date: todayIso,
+                                              issue_date: todayIso,
+                                              client_name: inv.client_name || '',
+                                              client_email: inv.client_email || '',
+                                              client_address: inv.client_address || '',
+                                              description: `Remboursement / Annulation (${inv.invoice_number})`,
+                                              amount_gross: String(Math.abs(Number(inv.amount_gross))),
+                                              related_invoice_number: inv.invoice_number,
+                                              deposit_amount: '',
+                                              shipping_amount: '0',
+                                              send_telegram: true,
+                                            });
+                                            setShowManualForm(true);
+                                          }}
+                                          className="px-2 py-1.5 border border-red-500/30 text-red-400 hover:bg-red-600 hover:text-white text-[10px] font-mono uppercase transition-all"
+                                          title="Оформить возврат (кредит-ноту AVOIR)"
+                                        >
+                                          Avoir
+                                        </button>
+                                      )}
+                                    </div>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ) : activeTab === 'catalog3d' ? (
                 <div className="space-y-10">
                   {/* === 1. АКЦИОННЫЙ БАННЕР НА ВИТРИНЕ 3D === */}
                   <div className="bg-[#0f0f0f] border border-lux-gold/30 p-6 rounded-sm">

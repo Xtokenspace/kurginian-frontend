@@ -458,6 +458,9 @@ export default function SinglePhotoPage({ params }: { params: Promise<{ slug: st
              <button onClick={() => window.open("https://kurginian.pro", "_blank")} className="text-[10px] uppercase tracking-widest text-gray-500 hover:text-lux-gold transition-colors">{t.discover}</button>
           </div>
           <p className="text-[9px] text-gray-700 uppercase tracking-widest">{t.thanks}</p>
+          <p className="text-[9px] text-gray-600 uppercase tracking-[0.18em]">
+            KURGINIAN Zokhrab EI • 28 Rue Nobel, 30000 Nîmes • SIRET : 999 405 988 00018
+          </p>
         </motion.div>
       </div>
 

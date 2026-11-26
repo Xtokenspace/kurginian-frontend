@@ -394,6 +394,9 @@ export default function PWAHome() {
           {galleries.length === 0 && (
             <p className="text-[10px] text-gray-600 mt-6 uppercase tracking-widest">{t.noGalleriesYet}</p>
           )}
+          <p className="text-[9px] text-gray-600 mt-6 uppercase tracking-[0.18em]">
+            KURGINIAN Zokhrab EI • 28 Rue Nobel, 30000 Nîmes • SIRET : 999 405 988 00018
+          </p>
         </div>
       </motion.div>
 
