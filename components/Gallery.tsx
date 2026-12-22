@@ -35,7 +35,8 @@ interface GalleryProps {
   isVip?: boolean;
   currentLanguage?: 'fr' | 'en' | 'ru';
   guestClusters?: Record<string, GuestCluster>;
-  cinemaClipUrl?: string; // <-- ПРОПС КИНОЗАЛА
+  cinemaUrl?: string; // <-- КАНОНИЧЕСКИЙ URL КИНОЗАЛА V2 / LEGACY
+  cinemaClipUrl?: string; // <-- ПРОПС КИНОЗАЛА (LEGACY FALLBACK)
 
   // === УМНОЕ УПРАВЛЕНИЕ LIGHTBOX И ФИЛЬТРОМ ИЗ АДМИНКИ ===
   isLightboxOpen?: boolean;
@@ -83,7 +84,7 @@ const translations = {
     zipSuccessDesc: "Toutes les photos sont regroupées dans un seul fichier. Retrouvez-le dans l'application « Fichiers » (Téléchargements) de votre téléphone. Touchez-le pour l'extraire.",
     zipSuccessBtn: "Compris",
     // --- Кинозал ---
-    cinemaBtn: "Cinéma Premium"
+    cinemaBtn: "Le Film & Cinéma"
   },
   en: {
     download: "Download", share: "Share", saveAll: "Save my photos", copied: "Link copied!", shareText: "Look at this beautiful photo on KURGINIAN Premium Gallery ✨",
@@ -121,7 +122,7 @@ const translations = {
     zipSuccessDesc: "All photos are packed into a single file. Find it in your 'Files' app (Downloads) on your phone. Tap it to unzip.",
     zipSuccessBtn: "Got it",
     // --- Кинозал ---
-    cinemaBtn: "Premium Cinema"
+    cinemaBtn: "Wedding Cinema"
   },
   ru: {
     download: "Скачать", share: "Поделиться", saveAll: "Сохранить мои фото", copied: "Ссылка скопирована!", shareText: "Посмотрите на это великолепное фото в KURGINIAN Premium Gallery ✨",
@@ -159,7 +160,7 @@ const translations = {
     zipSuccessDesc: "Все фотографии упакованы в один файл для экономии памяти. Вы найдете его в приложении «Файлы» (Загрузки) на вашем телефоне. Нажмите на него, чтобы распаковать.",
     zipSuccessBtn: "Понятно",
     // --- Кинозал ---
-    cinemaBtn: "Премиум Кинозал"
+    cinemaBtn: "Свадебный Кинозал"
   }
 } as const;
 
@@ -1261,6 +1262,7 @@ export default function Gallery({
   isVip = false, 
   currentLanguage, 
   guestClusters,
+  cinemaUrl,
   cinemaClipUrl, // <-- ДОБАВЛЕНО
   // Новые пропсы из админки (контролируемые)
   isLightboxOpen = false,
@@ -1869,11 +1871,22 @@ export default function Gallery({
               className="w-full max-w-lg flex flex-col gap-3"
             >
               {/* === 1. КИНОЗАЛ (Стиль Apple Cinematic) === */}
-              {cinemaClipUrl && (
+              {(cinemaUrl?.trim() || cinemaClipUrl?.trim()) && (
                 <button
                   onClick={() => {
                     triggerVibration(20);
-                    // Умный Zero-Trust роутинг (Отрезаем gallery. если он есть)
+                    const cleanCinemaUrl = (cinemaUrl || '').trim();
+                    if (cleanCinemaUrl) {
+                      const host = window.location.hostname.toLowerCase();
+                      const isLocalHost = host === 'localhost' || host === '127.0.0.1';
+                      if (isLocalHost && /^https?:\/\/cinema\.kurginian\.pro\//i.test(cleanCinemaUrl)) {
+                        window.location.href = `/cinema/${encodeURIComponent(slug)}`;
+                        return;
+                      }
+                      window.location.href = cleanCinemaUrl;
+                      return;
+                    }
+                    // Legacy-режим: прежнее поведение (отрезаем gallery. если он есть)
                     const baseUrl = window.location.origin.replace('gallery.', '');
                     window.location.href = `${baseUrl}/weddings/${slug}`;
                   }}

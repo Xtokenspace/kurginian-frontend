@@ -8,8 +8,9 @@ export const runtime = "edge";
 
 const cinzel = Cinzel({ subsets: ["latin"], variable: "--font-cinzel" });
 const cormorant = Cormorant_Garamond({ 
-  subsets: ["latin"], 
-  weight: ["400", "600", "700"], 
+  subsets: ["latin", "cyrillic"], 
+  weight: ["300", "400", "600", "700"], 
+  style: ["normal", "italic"],
   variable: "--font-cormorant" 
 });
 const montserrat = Montserrat({ subsets: ["latin"], variable: "--font-montserrat" });

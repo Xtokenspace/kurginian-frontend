@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
+import { usePathname } from 'next/navigation';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useAppContext } from '@/context/AppContext';
 
@@ -34,8 +35,21 @@ export default function InstallPrompt() {
   const [isIOS, setIsIOS] = useState(false);
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
   const { language } = useAppContext(); // Получаем глобальный язык
+  const pathname = usePathname();
+  const isCinemaRoute = pathname?.startsWith('/cinema') ?? false;
 
   useEffect(() => {
+    // Скрываем PWA-баннер внутри Кинозала (/cinema и поддомен cinema.*)
+    const isCinemaContext =
+      isCinemaRoute ||
+      (typeof window !== 'undefined' &&
+        (window.location.pathname.startsWith('/cinema') ||
+          window.location.hostname.toLowerCase().startsWith('cinema.')));
+    if (isCinemaContext) {
+      setShowPrompt(false);
+      return;
+    }
+
     // 0. ТИХАЯ РЕГИСТРАЦИЯ SERVICE WORKER (Для чистой иконки на Android)
     if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
       navigator.serviceWorker.register('/sw.js').catch(err => console.log('SW ref:', err));
@@ -51,6 +65,8 @@ export default function InstallPrompt() {
     const isStandalone = window.matchMedia('(display-mode: standalone)').matches || (window.navigator as any).standalone;
     if (isStandalone) return;
 
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
     // 4. Определяем ОС (iOS)
     const ua = window.navigator.userAgent;
     const isIPad = !!ua.match(/iPad/i);
@@ -59,19 +75,22 @@ export default function InstallPrompt() {
     if (isIPad || isIPhone || isMacWithTouch) {
       setIsIOS(true);
       // Для iOS показываем с небольшой задержкой, чтобы не пугать сразу при входе
-      setTimeout(() => setShowPrompt(true), 3000); 
+      timer = setTimeout(() => setShowPrompt(true), 3000); 
     }
 
     // 5. Перехватываем нативный баннер Android
     const handleBeforeInstallPrompt = (e: Event) => {
       e.preventDefault();
       setDeferredPrompt(e);
-      setTimeout(() => setShowPrompt(true), 3000);
+      timer = setTimeout(() => setShowPrompt(true), 3000);
     };
 
     window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
-    return () => window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
-  }, []);
+    return () => {
+      if (timer) clearTimeout(timer);
+      window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+    };
+  }, [isCinemaRoute]);
 
   const t = translations[language];
 
@@ -93,7 +112,7 @@ export default function InstallPrompt() {
     localStorage.setItem('kurginian_pwa_dismissed', 'true');
   };
 
-  if (!showPrompt) return null;
+  if (!showPrompt || isCinemaRoute) return null;
 
   return (
     <AnimatePresence>

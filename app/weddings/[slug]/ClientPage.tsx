@@ -33,6 +33,10 @@ export interface WeddingMeta {
   is_expired?: boolean;
   days_left?: number;
   cinema_clip_url?: string; // <-- ДОБАВЛЕНО ДЛЯ КИНОЗАЛА
+  cinema_url?: string;
+  has_photo_gallery?: boolean;
+  photo_count?: number;
+  cinema_v2?: { enabled?: boolean } | null;
   expires_at?: string; // <-- ПРЕМИУМ ФИКС: Для пробития кэша
 }
 
@@ -91,7 +95,10 @@ const translations = {
     backToPlans: "Retour aux tarifs",
     bankDetails: "Coordonnées bancaires :",
     paymentInstruction: "Veuillez effectuer le virement. Ensuite, cliquez sur le bouton ci-dessous pour envoyer le reçu sur WhatsApp afin d'activer.",
-    sendReceipt: "Envoyer le reçu sur WhatsApp"
+    sendReceipt: "Envoyer le reçu sur WhatsApp",
+    discoverFilmBtn: "Découvrir le Film",
+    expiredUnifiedCinemaNote: "Un seul renouvellement réactive simultanément votre Galerie Photo et votre Cinéma (Le Film & Reels).",
+    paymentUnifiedCinemaNote: "Valable pour l'ensemble de votre archive : Galerie Photo + Cinéma"
   },
 
   en: {
@@ -147,7 +154,10 @@ const translations = {
     backToPlans: "Back to plans",
     bankDetails: "Bank details:",
     paymentInstruction: "Please make the transfer. Then click the button below to send the receipt via WhatsApp for activation.",
-    sendReceipt: "Send receipt via WhatsApp"
+    sendReceipt: "Send receipt via WhatsApp",
+    discoverFilmBtn: "Watch the Film",
+    expiredUnifiedCinemaNote: "One unified renewal unlocks both your Photo Gallery and Private Cinema (The Film & Reels).",
+    paymentUnifiedCinemaNote: "Applies to your complete archive: Photo Gallery + Cinema"
   },
 
   ru: {
@@ -203,7 +213,10 @@ const translations = {
     backToPlans: "Назад к тарифам",
     bankDetails: "Банковские реквизиты:",
     paymentInstruction: "Пожалуйста, совершите перевод. Затем нажмите кнопку ниже, чтобы отправить квитанцию в WhatsApp для активации.",
-    sendReceipt: "Отправить чек в WhatsApp"
+    sendReceipt: "Отправить чек в WhatsApp",
+    discoverFilmBtn: "Смотреть фильм",
+    expiredUnifiedCinemaNote: "Единое продление одновременно разблокирует Фотогалерею и Кинозал (Фильм и Reels).",
+    paymentUnifiedCinemaNote: "Распространяется на весь архив: Фотогалерея + Кинозал"
   }
 } as const;
 
@@ -503,6 +516,20 @@ export default function ClientPage({ slug, initialMeta }: { slug: string, initia
 
   // === ДИНАМИЧЕСКИЕ ДАННЫЕ МЕРОПРИЯТИЯ (ПРИШЛИ С СЕРВЕРА БЕЗ МЕРЦАНИЯ) ===
   const [metaInfo, setMetaInfo] = useState<WeddingMeta | null>(initialMeta);
+  const effectiveCinemaUrl = (metaInfo?.cinema_url || '').trim();
+  const hasCinemaAccess = Boolean(effectiveCinemaUrl || metaInfo?.cinema_clip_url?.trim());
+  const hasCinemaV2 = Boolean(metaInfo?.cinema_v2?.enabled);
+
+  const openCinemaRoom = () => {
+    triggerVibration(10);
+    const host = typeof window !== 'undefined' ? window.location.hostname.toLowerCase() : '';
+    const isLocalHost = host === 'localhost' || host === '127.0.0.1';
+    if (isLocalHost && /^https?:\/\/cinema\.kurginian\.pro\//i.test(effectiveCinemaUrl)) {
+      window.location.href = `/cinema/${encodeURIComponent(slug)}`;
+      return;
+    }
+    window.location.href = effectiveCinemaUrl || `/cinema/${encodeURIComponent(slug)}`;
+  };
 
   // === ЗАЩИТА СЕССИИ: ОЧИСТКА МАГИЧЕСКИХ ССЫЛОК ===
   // Если гость перешел по чужой ссылке, но потом сделал СВОЕ селфи,
@@ -1114,6 +1141,23 @@ export default function ClientPage({ slug, initialMeta }: { slug: string, initia
               {t.findPhotos}
             </button>
 
+            {/* Деликатная вторичная ссылка на Кинозал (если включён cinema_v2 и проект активен) */}
+            {hasCinemaV2 && !metaInfo?.is_expired && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  openCinemaRoom();
+                }}
+                className="w-full max-w-sm mt-3 py-3.5 bg-white/[0.02] border border-lux-gold/30 hover:border-lux-gold/70 hover:bg-lux-gold/[0.08] text-lux-gold/90 hover:text-lux-gold uppercase tracking-[0.22em] text-[11px] md:text-xs transition-all flex items-center justify-center gap-2.5 relative z-10"
+              >
+                <svg className="w-3.5 h-3.5 flex-shrink-0" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M8 5.14v13.72a1 1 0 0 0 1.53.85l10.6-6.86a1 1 0 0 0 0-1.7L9.53 4.29A1 1 0 0 0 8 5.14Z" />
+                </svg>
+                <span>{t.discoverFilmBtn}</span>
+              </button>
+            )}
+
             {/* Кнопка входа по VIP-коду (на случай если закрыли стартовое окно) */}
             <button
               onClick={(e) => {
@@ -1309,9 +1353,20 @@ export default function ClientPage({ slug, initialMeta }: { slug: string, initia
                 {t.expiredTitle}
               </h2>
               
-              <p className="font-montserrat text-xs md:text-sm text-gray-300 leading-relaxed mb-10">
+              <p className={`font-montserrat text-xs md:text-sm text-gray-300 leading-relaxed ${hasCinemaAccess ? 'mb-5' : 'mb-10'}`}>
                 {t.expiredDesc.replace('{days}', (metaInfo?.days_left ?? 7).toString())}
               </p>
+
+              {hasCinemaAccess && (
+                <div className="mb-8 flex items-start gap-2.5 rounded-xl border border-lux-gold/25 bg-lux-gold/[0.06] px-4 py-3 text-left">
+                  <svg className="w-4 h-4 text-lux-gold flex-shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.6} aria-hidden="true">
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M4.5 12.75l6 6 9-13.5" />
+                  </svg>
+                  <p className="font-montserrat text-[11px] md:text-xs text-gray-200 leading-relaxed">
+                    {t.expiredUnifiedCinemaNote}
+                  </p>
+                </div>
+              )}
 
               <div className="flex flex-col gap-4">
                 <button 
@@ -1351,7 +1406,7 @@ export default function ClientPage({ slug, initialMeta }: { slug: string, initia
                     {/* Блик на фоне */}
                     <div className="absolute -top-20 -left-20 w-40 h-40 bg-lux-gold/10 rounded-full blur-3xl pointer-events-none" />
 
-                    <div className="flex justify-between items-start mb-8 relative z-10">
+                    <div className={`flex justify-between items-start relative z-10 ${hasCinemaAccess ? 'mb-3' : 'mb-8'}`}>
                       <h2 className="font-cinzel text-xl md:text-2xl text-lux-gold uppercase tracking-widest leading-snug">
                         {t.paymentTitle}
                       </h2>
@@ -1364,6 +1419,17 @@ export default function ClientPage({ slug, initialMeta }: { slug: string, initia
                         </svg>
                       </button>
                     </div>
+
+                    {hasCinemaAccess && (
+                      <div className="mb-6 flex items-center gap-2 rounded-xl border border-lux-gold/25 bg-lux-gold/[0.06] px-3.5 py-2.5 relative z-10">
+                        <svg className="w-4 h-4 text-lux-gold flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.6} aria-hidden="true">
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M4.5 12.75l6 6 9-13.5" />
+                        </svg>
+                        <p className="font-montserrat text-[11px] text-gray-200 leading-snug">
+                          {t.paymentUnifiedCinemaNote}
+                        </p>
+                      </div>
+                    )}
 
                     <div className="space-y-4 relative z-10">
                       <p className="text-gray-400 text-xs mb-6 uppercase tracking-wider font-mono text-center">
@@ -1462,6 +1528,7 @@ export default function ClientPage({ slug, initialMeta }: { slug: string, initia
               expiresAt={expiresAt} 
               currentLanguage={language} 
               setIsLightboxOpen={setIsGalleryOverlayActive} 
+              cinemaUrl={effectiveCinemaUrl}
               cinemaClipUrl={metaInfo?.cinema_clip_url}
             />
 

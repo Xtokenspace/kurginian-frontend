@@ -5,12 +5,36 @@ import { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useRouter } from 'next/navigation';
 import Image from 'next/image';
+import StudioCinemaPanel, { CreateCinemaProjectModal } from '../../components/StudioCinemaPanel';
 
 interface StudioPhoto {
   filename: string;
   width: number;
   height: number;
   urls: { web: string; thumb: string; };
+}
+
+interface ProjectSummaryItem {
+  slug: string;
+  title: string;
+  subtitle: string;
+  photo_count: number;
+  has_photo_gallery: boolean;
+  has_cinema_v2: boolean;
+  has_legacy_cinema: boolean;
+  cinema_url: string;
+  expires_at: string | null;
+  is_expired: boolean;
+}
+
+function formatSummaryDate(iso: string | null): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const yyyy = d.getFullYear();
+  return `${dd}.${mm}.${yyyy}`;
 }
 
 export default function StudioAdminPage() {
@@ -22,9 +46,17 @@ export default function StudioAdminPage() {
   const [error, setError] = useState('');
   
   const [stats, setStats] = useState<any>(null);
+  const [projectsSummary, setProjectsSummary] = useState<ProjectSummaryItem[] | null>(null);
+  const [isLoadingSummary, setIsLoadingSummary] = useState(false);
+  const [projectSearch, setProjectSearch] = useState('');
+  const [projectFilter, setProjectFilter] = useState<'all' | 'cinema' | 'expired'>('all');
+  const [showCreateCinemaModal, setShowCreateCinemaModal] = useState(false);
+  const [isLocalhost, setIsLocalhost] = useState(false);
   
   const [selectedProject, setSelectedProject] = useState<string | null>(null);
   const [projectPhotos, setProjectPhotos] = useState<StudioPhoto[]>([]);
+  const [isLoadingProjectPhotos, setIsLoadingProjectPhotos] = useState(false);
+  const [isQuickExtending, setIsQuickExtending] = useState(false);
   const [projectExpiry, setProjectExpiry] = useState<string | null>(null); 
   const [isDeleting, setIsDeleting] = useState<string | null>(null); 
   const [vipPassword, setVipPassword] = useState<string>('');
@@ -133,6 +165,10 @@ export default function StudioAdminPage() {
   };
 
   useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const host = window.location.hostname;
+      setIsLocalhost(host === 'localhost' || host === '127.0.0.1');
+    }
     const savedPassword = sessionStorage.getItem('super_admin_pwd');
     if (savedPassword) {
       fetchDashboardData(savedPassword);
@@ -140,6 +176,28 @@ export default function StudioAdminPage() {
       setIsCheckingSession(false);
     }
   }, []);
+
+  const fetchProjectsSummary = async (pwd: string) => {
+    setIsLoadingSummary(true);
+    try {
+      const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
+      const res = await fetch(`${apiUrl}/api/admin/projects/summary`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: pwd }),
+      });
+      if (res.ok) {
+        const json = await res.json();
+        if (json.status === 'success' && Array.isArray(json.projects)) {
+          setProjectsSummary(json.projects);
+        }
+      }
+    } catch (e) {
+      console.error("Ошибка загрузки сводки проектов:", e);
+    } finally {
+      setIsLoadingSummary(false);
+    }
+  };
 
   const fetchDashboardData = async (pwd: string) => {
     setIsLoading(true);
@@ -158,6 +216,7 @@ export default function StudioAdminPage() {
         setStats(data.data);
         setIsAuthenticated(true);
         sessionStorage.setItem('super_admin_pwd', pwd);
+        fetchProjectsSummary(pwd);
         fetchOrdersData(pwd);
         fetch3DCatalog();
         fetchFinanceData(pwd);
@@ -542,6 +601,8 @@ export default function StudioAdminPage() {
     sessionStorage.removeItem('super_admin_pwd');
     setIsAuthenticated(false);
     setStats(null);
+    setProjectsSummary(null);
+    setShowCreateCinemaModal(false);
     setPassword('');
     setSelectedProject(null);
   };
@@ -551,9 +612,15 @@ export default function StudioAdminPage() {
     window.history.pushState({ view: 'project' }, "");
     setSelectedProject(slug);
     setProjectPhotos([]);
+    setIsLoadingProjectPhotos(true);
     setProjectExpiry(null);
+    setEventTitle('');
+    setEventSubtitle('');
     const pwd = sessionStorage.getItem('super_admin_pwd');
-    if (!pwd) return;
+    if (!pwd) {
+      setIsLoadingProjectPhotos(false);
+      return;
+    }
 
     try {
       const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
@@ -616,6 +683,8 @@ export default function StudioAdminPage() {
       }
     } catch (err) {
       console.error("Ошибка загрузки фото", err);
+    } finally {
+      setIsLoadingProjectPhotos(false);
     }
   };
 
@@ -696,9 +765,41 @@ export default function StudioAdminPage() {
         const data = await res.json();
         alert(data.message);
         setProjectExpiry(data.new_date);
+        if (pwd) fetchProjectsSummary(pwd);
       }
     } catch (e) {
       alert("Ошибка при продлении проекта");
+    }
+  };
+
+  // === БЫСТРОЕ ПРОДЛЕНИЕ НА +2 МЕСЯЦА (СДАЧА ФИЛЬМА) ===
+  const quickExtend2Months = async () => {
+    if (!selectedProject) return;
+    if (!confirm(`Продлить проект «${selectedProject}» на +2 месяца (стандарт сдачи фильма)?`)) return;
+
+    const pwd = sessionStorage.getItem('super_admin_pwd');
+    if (!pwd) return;
+
+    setIsQuickExtending(true);
+    try {
+      const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
+      const res = await fetch(`${apiUrl}/api/admin/weddings/${selectedProject}/extend`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: pwd, months: 2 }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setProjectExpiry(data.new_date);
+        fetchProjectsSummary(pwd);
+        alert(data.message || `Проект продлен на 2 месяца (до ${data.new_date})`);
+      } else {
+        alert("Ошибка при продлении проекта на +2 мес.");
+      }
+    } catch (e) {
+      alert("Ошибка сети при продлении проекта");
+    } finally {
+      setIsQuickExtending(false);
     }
   };
 
@@ -2080,35 +2181,296 @@ export default function StudioAdminPage() {
                   </div>
                 </div>
               ) : activeTab === 'projects' ? (
-                <div className="bg-[#0f0f0f] border border-white/5 rounded-sm overflow-hidden">
-                  {stats?.active_weddings_list?.length > 0 ? (
-                    <div className="divide-y divide-white/5">
-                      {stats.active_weddings_list.map((slug: string) => (
-                        <div key={slug} className="p-4 md:p-6 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:bg-white/5 transition-colors cursor-pointer" onClick={() => openProject(slug)}>
-                          <div className="font-mono text-sm text-gray-300 group-hover:text-lux-gold transition-colors">{slug}</div>
-                          <div className="flex items-center gap-3">
-                            <button
-                              onClick={(e) => { e.stopPropagation(); window.open(`/weddings/${slug}`, '_blank'); }}
-                              className="px-4 py-2 bg-transparent border border-white/20 text-xs text-white hover:border-lux-gold hover:text-lux-gold transition-all uppercase tracking-widest"
-                            >
-                              Open
-                            </button>
-                            <button
-                              onClick={(e) => { e.stopPropagation(); openDualQrModal(slug, cardLang); }}
-                              className="px-4 py-2 bg-lux-gold/10 border border-lux-gold/50 text-xs text-lux-gold hover:bg-lux-gold hover:text-black transition-all uppercase tracking-widest font-bold"
-                            >
-                              QR Code
-                            </button>
-                            <div className="px-4 py-2 bg-lux-gold border border-lux-gold text-xs text-black hover:bg-white hover:border-white transition-all uppercase tracking-widest font-bold">
-                              Manage
-                            </div>
+                <div className="space-y-4">
+                  {/* Панель поиска, фильтров и создания Cinema-проекта */}
+                  <div className="bg-[#0f0f0f] border border-white/10 rounded-sm p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 flex-1">
+                      <div className="relative flex-1 max-w-md">
+                        <svg
+                          className="w-4 h-4 text-gray-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                          fill="none"
+                          viewBox="0 0 24 24"
+                          stroke="currentColor"
+                          strokeWidth={1.8}
+                        >
+                          <path
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            d="M21 21l-5.197-5.197m0 0A7.5 7.5 0 105.196 5.196a7.5 7.5 0 0010.607 10.607z"
+                          />
+                        </svg>
+                        <input
+                          type="text"
+                          value={projectSearch}
+                          onChange={(e) => setProjectSearch(e.target.value)}
+                          placeholder="Поиск по имени пары или slug..."
+                          className="w-full bg-[#0a0a0a] border border-white/10 focus:border-lux-gold pl-9 pr-8 py-2 text-xs text-white font-mono outline-none transition-colors placeholder:text-gray-600"
+                        />
+                        {projectSearch && (
+                          <button
+                            type="button"
+                            onClick={() => setProjectSearch('')}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-500 hover:text-white"
+                            aria-label="Очистить поиск"
+                          >
+                            <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                              <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                            </svg>
+                          </button>
+                        )}
+                      </div>
+
+                      {/* Фильтр-пилюли */}
+                      {(() => {
+                        const baseItems: ProjectSummaryItem[] =
+                          projectsSummary !== null
+                            ? projectsSummary
+                            : (stats?.active_weddings_list || []).map((slug: string) => ({
+                                slug,
+                                title: slug,
+                                subtitle: '',
+                                photo_count: -1,
+                                has_photo_gallery: true,
+                                has_cinema_v2: false,
+                                has_legacy_cinema: false,
+                                cinema_url: '',
+                                expires_at: null,
+                                is_expired: false,
+                              }));
+                        const cinemaCount = baseItems.filter(
+                          (p) => p.has_cinema_v2 || p.has_legacy_cinema
+                        ).length;
+                        const expiredCount = baseItems.filter((p) => p.is_expired).length;
+
+                        return (
+                          <div className="flex items-center gap-1.5 bg-[#0a0a0a] border border-white/10 p-1 rounded-sm self-start sm:self-auto">
+                            {(
+                              [
+                                { id: 'all', label: 'Все', count: baseItems.length },
+                                { id: 'cinema', label: 'Cinema', count: cinemaCount },
+                                { id: 'expired', label: 'Истёкшие', count: expiredCount },
+                              ] as const
+                            ).map((pill) => (
+                              <button
+                                key={pill.id}
+                                type="button"
+                                onClick={() => setProjectFilter(pill.id)}
+                                className={`px-3 py-1.5 text-[10px] font-bold uppercase tracking-widest rounded-sm transition-all flex items-center gap-1.5 ${
+                                  projectFilter === pill.id
+                                    ? 'bg-lux-gold text-black'
+                                    : 'text-gray-400 hover:text-white'
+                                }`}
+                              >
+                                <span>{pill.label}</span>
+                                <span
+                                  className={`font-mono text-[9px] px-1.5 py-0.5 rounded-sm ${
+                                    projectFilter === pill.id
+                                      ? 'bg-black/20 text-black'
+                                      : 'bg-white/5 text-gray-400'
+                                  }`}
+                                >
+                                  {pill.count}
+                                </span>
+                              </button>
+                            ))}
                           </div>
-                        </div>
-                      ))}
+                        );
+                      })()}
                     </div>
-                  ) : (
-                    <div className="p-10 text-center text-gray-600 font-mono text-sm">No active projects found.</div>
-                  )}
+
+                    <button
+                      type="button"
+                      onClick={() => setShowCreateCinemaModal(true)}
+                      className="px-4 py-2.5 bg-lux-gold text-black hover:bg-white font-bold text-xs uppercase tracking-widest transition-all shadow-gold-glow flex items-center justify-center gap-2 shrink-0"
+                    >
+                      <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.2}>
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
+                      </svg>
+                      <span>Новый Cinema-проект</span>
+                    </button>
+                  </div>
+
+                  {/* Список проектов */}
+                  <div className="bg-[#0f0f0f] border border-white/5 rounded-sm overflow-hidden">
+                    {(() => {
+                      const hasSummary = projectsSummary !== null;
+                      const sourceItems: ProjectSummaryItem[] = hasSummary
+                        ? projectsSummary
+                        : (stats?.active_weddings_list || []).map((slug: string) => ({
+                            slug,
+                            title: slug,
+                            subtitle: '',
+                            photo_count: -1,
+                            has_photo_gallery: true,
+                            has_cinema_v2: false,
+                            has_legacy_cinema: false,
+                            cinema_url: '',
+                            expires_at: null,
+                            is_expired: false,
+                          }));
+
+                      const q = projectSearch.trim().toLowerCase();
+                      const filteredItems = sourceItems.filter((item) => {
+                        if (projectFilter === 'cinema' && !(item.has_cinema_v2 || item.has_legacy_cinema)) {
+                          return false;
+                        }
+                        if (projectFilter === 'expired' && !item.is_expired) {
+                          return false;
+                        }
+                        if (q) {
+                          const hay = `${item.slug} ${item.title} ${item.subtitle}`.toLowerCase();
+                          if (!hay.includes(q)) return false;
+                        }
+                        return true;
+                      });
+
+                      if (sourceItems.length === 0) {
+                        return (
+                          <div className="p-10 text-center text-gray-600 font-mono text-sm">
+                            No active projects found.
+                          </div>
+                        );
+                      }
+
+                      if (filteredItems.length === 0) {
+                        return (
+                          <div className="p-10 text-center text-gray-500 font-mono text-xs">
+                            По текущему фильтру проекты не найдены.
+                          </div>
+                        );
+                      }
+
+                      return (
+                        <div className="divide-y divide-white/5">
+                          {isLoadingSummary && !hasSummary && (
+                            <div className="px-6 py-2.5 bg-white/[0.02] border-b border-white/5 text-[10px] font-mono uppercase tracking-widest text-gray-500">
+                              Загрузка статусов и метаданных проектов...
+                            </div>
+                          )}
+                          {filteredItems.map((item) => {
+                            const hasPhotos = item.photo_count > 0 || item.photo_count === -1;
+                            const hasCinema = item.has_cinema_v2 || item.has_legacy_cinema;
+                            const formattedExpiry = formatSummaryDate(item.expires_at);
+                            const cinemaHref =
+                              isLocalhost && item.has_cinema_v2
+                                ? `/cinema/${item.slug}`
+                                : item.cinema_url ||
+                                  (item.has_cinema_v2
+                                    ? `https://cinema.kurginian.pro/${item.slug}`
+                                    : `https://kurginian.pro/weddings/${item.slug}`);
+
+                            return (
+                              <div
+                                key={item.slug}
+                                className="p-4 md:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 hover:bg-white/[0.03] transition-colors cursor-pointer group"
+                                onClick={() => openProject(item.slug)}
+                              >
+                                <div className="min-w-0 space-y-2">
+                                  <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                                    <span className="font-cinzel text-base text-white group-hover:text-lux-gold transition-colors tracking-wide">
+                                      {item.title || item.slug}
+                                    </span>
+                                    <span className="font-mono text-xs text-gray-500">
+                                      {item.slug}
+                                    </span>
+                                    {item.subtitle && (
+                                      <span className="text-xs text-gray-500 truncate max-w-md">
+                                        {item.subtitle}
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  {/* Компактные статус-бейджи (только SVG/текст) */}
+                                  {item.photo_count >= 0 && (
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      {item.photo_count > 0 ? (
+                                        <span className="inline-flex items-center gap-1.5 px-2 py-0.5 bg-white/5 border border-white/10 text-[10px] font-mono text-gray-300 rounded-sm">
+                                          <svg className="w-3 h-3 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.6}>
+                                            <path strokeLinecap="round" strokeLinejoin="round" d="M2.25 15.75l5.159-5.159a2.25 2.25 0 013.182 0l5.159 5.159m-1.5-1.5l1.409-1.409a2.25 2.25 0 013.182 0l2.909 2.909m-18 3.75h16.5a1.5 1.5 0 001.5-1.5V6a1.5 1.5 0 00-1.5-1.5H3.75A1.5 1.5 0 002.25 6v12a1.5 1.5 0 001.5 1.5z" />
+                                          </svg>
+                                          Фото: {item.photo_count}
+                                        </span>
+                                      ) : (
+                                        <span className="inline-flex items-center gap-1.5 px-2 py-0.5 bg-white/5 border border-white/15 text-[10px] font-mono text-gray-300 rounded-sm">
+                                          <svg className="w-3 h-3 text-lux-gold" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.6}>
+                                            <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 10.5l4.72-4.72a.75.75 0 011.28.53v11.38a.75.75 0 01-1.28.53l-4.72-4.72M4.5 18.75h9a2.25 2.25 0 002.25-2.25v-9a2.25 2.25 0 00-2.25-2.25h-9A2.25 2.25 0 002.25 7.5v9a2.25 2.25 0 002.25 2.25z" />
+                                          </svg>
+                                          Только видео
+                                        </span>
+                                      )}
+
+                                      {item.has_cinema_v2 ? (
+                                        <span className="inline-flex items-center gap-1.5 px-2 py-0.5 bg-lux-gold/15 border border-lux-gold/45 text-[10px] font-mono font-bold text-lux-gold uppercase tracking-wider rounded-sm">
+                                          Cinema v2
+                                        </span>
+                                      ) : item.has_legacy_cinema ? (
+                                        <span className="inline-flex items-center gap-1.5 px-2 py-0.5 bg-white/5 border border-white/15 text-[10px] font-mono text-gray-400 uppercase tracking-wider rounded-sm">
+                                          Legacy Cinema
+                                        </span>
+                                      ) : null}
+
+                                      {item.is_expired ? (
+                                        <span className="inline-flex items-center gap-1.5 px-2 py-0.5 bg-red-500/15 border border-red-500/40 text-[10px] font-mono font-bold text-red-400 rounded-sm">
+                                          Истёк{formattedExpiry ? ` (${formattedExpiry})` : ''}
+                                        </span>
+                                      ) : formattedExpiry ? (
+                                        <span className="inline-flex items-center gap-1.5 px-2 py-0.5 bg-emerald-500/10 border border-emerald-500/35 text-[10px] font-mono text-emerald-400 rounded-sm">
+                                          До {formattedExpiry}
+                                        </span>
+                                      ) : null}
+                                    </div>
+                                  )}
+                                </div>
+
+                                {/* Быстрые кнопки действий */}
+                                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                                  {hasPhotos && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        window.open(`/weddings/${item.slug}`, '_blank');
+                                      }}
+                                      className="px-3.5 py-2 bg-transparent border border-white/20 text-[11px] text-white hover:border-lux-gold hover:text-lux-gold transition-all uppercase tracking-widest"
+                                    >
+                                      Photo
+                                    </button>
+                                  )}
+                                  {hasCinema && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        window.open(cinemaHref, '_blank');
+                                      }}
+                                      className="px-3.5 py-2 bg-lux-gold/10 border border-lux-gold/45 text-[11px] text-lux-gold hover:bg-lux-gold hover:text-black transition-all uppercase tracking-widest font-bold"
+                                    >
+                                      Cinema
+                                    </button>
+                                  )}
+                                  {hasPhotos && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        openDualQrModal(item.slug, cardLang);
+                                      }}
+                                      className="px-3.5 py-2 bg-lux-gold/10 border border-lux-gold/40 text-[11px] text-lux-gold hover:bg-lux-gold hover:text-black transition-all uppercase tracking-widest font-bold"
+                                    >
+                                      QR
+                                    </button>
+                                  )}
+                                  <div className="px-4 py-2 bg-lux-gold border border-lux-gold text-[11px] text-black hover:bg-white hover:border-white transition-all uppercase tracking-widest font-bold">
+                                    Manage
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      );
+                    })()}
+                  </div>
                 </div>
               ) : (
                 <div className="space-y-10">
@@ -2453,7 +2815,14 @@ export default function StudioAdminPage() {
                   </div>
                 </div>
                 
-                <div className="flex flex-col sm:flex-row items-center gap-3">
+                <div className="flex flex-col sm:flex-row flex-wrap items-center gap-3">
+                  <button
+                    onClick={quickExtend2Months}
+                    disabled={isQuickExtending}
+                    className="w-full sm:w-auto px-5 py-3 bg-emerald-500/10 border border-emerald-500/45 text-emerald-300 hover:bg-emerald-500 hover:text-black transition-colors text-xs font-bold tracking-widest uppercase disabled:opacity-50"
+                  >
+                    {isQuickExtending ? 'Продление...' : '+2 мес. (Сдача фильма)'}
+                  </button>
                   <button onClick={extendProject} className="w-full sm:w-auto px-5 py-3 border border-lux-gold/50 text-lux-gold hover:bg-lux-gold hover:text-black transition-colors text-xs font-bold tracking-widest uppercase">
                     Продлить проект
                   </button>
@@ -2517,15 +2886,20 @@ export default function StudioAdminPage() {
                   </div>
                 </div>
 
-                {/* === НАСТРОЙКИ PREMIUM CINEMA === */}
-                <div className="mt-8 pt-8 border-t border-white/10">
-                  <h4 className="font-cinzel text-lg text-lux-gold tracking-widest uppercase mb-4 flex items-center gap-3">
-                    <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M3.375 19.5h17.25m-17.25 0a1.125 1.125 0 01-1.125-1.125M3.375 19.5h1.5C5.496 19.5 6 18.996 6 18.375m-3.75 0V5.625m0 12.75v-1.5c0-.621.504-1.125 1.125-1.125m18.375 2.625V5.625m0 12.75c0 .621-.504 1.125-1.125 1.125m1.125-1.125v-1.5c0-.621-.504-1.125-1.125-1.125m0 3.75h-1.5A1.125 1.125 0 0118 18.375M20.625 4.5H3.375m17.25 0c.621 0 1.125.504 1.125 1.125M20.625 4.5h-1.5C18.504 4.5 18 5.004 18 5.625m3.75 0v1.5c0 .621-.504 1.125-1.125 1.125M3.375 4.5c-.621 0-1.125.504-1.125 1.125M3.375 4.5h1.5C5.496 4.5 6 5.004 6 5.625m-3.75 0v1.5c0 .621.504 1.125 1.125 1.125m0 0h1.5m-1.5 0c-.621 0-1.125.504-1.125 1.125v1.5c0 .621.504 1.125 1.125 1.125m1.5-3.75C5.496 8.25 6 7.746 6 7.125v-1.5M4.875 8.25C5.496 8.25 6 8.754 6 9.375v1.5m0-5.25v5.25m0-5.25C6 5.004 6.504 4.5 7.125 4.5h9.75c.621 0 1.125.504 1.125 1.125m1.125 2.625h1.5m-1.5 0A1.125 1.125 0 0118 7.125v-1.5m1.5 2.625c-.621 0-1.125.504-1.125 1.125v1.5m2.625-4.5c.621 0 1.125.504 1.125 1.125v1.5c0 .621-.504 1.125-1.125 1.125M18 5.625v5.25m0-5.25C18 5.004 18.504 4.5 19.125 4.5H20.625" />
-                    </svg>
-                    Premium Cinema (Landing kurginian.pro)
-                  </h4>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {/* === НАСТРОЙКИ LEGACY CINEMA (СТАРЫЕ ЛЕНДИНГИ KURGINIAN.PRO) === */}
+                <details className="mt-8 pt-6 border-t border-white/10 group">
+                  <summary className="cursor-pointer list-none flex items-center justify-between gap-3 text-xs font-mono uppercase tracking-widest text-gray-400 hover:text-gray-200 transition-colors select-none">
+                    <span className="flex items-center gap-2.5">
+                      <svg className="w-4 h-4 text-gray-500 transition-transform group-open:rotate-90" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" />
+                      </svg>
+                      <span>Legacy Cinema (старые лендинги kurginian.pro)</span>
+                    </span>
+                    <span className="text-[10px] text-gray-500">
+                      {cinemaClipUrl ? 'Активен' : 'Свёрнуто'}
+                    </span>
+                  </summary>
+                  <div className="mt-5 grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div>
                       <label className="block text-[10px] text-gray-500 uppercase tracking-widest mb-1">Ссылка на видео (Clip .mp4)</label>
                       <input 
@@ -2574,7 +2948,7 @@ export default function StudioAdminPage() {
                       />
                     </div>
                   </div>
-                </div>
+                </details>
 
                 {/* === БЫСТРЫЙ ВЫЗОВ ГЕНЕРАТОРА QR-КАРТОЧЕК ИЗ ПРОЕКТА === */}
                 <div className="mt-8 pt-8 border-t border-white/10 flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
@@ -2596,9 +2970,57 @@ export default function StudioAdminPage() {
                 </div>
               </div>
 
+              {/* === ПУЛЬТ УПРАВЛЕНИЯ LUXURY CINEMA V2 === */}
+              <StudioCinemaPanel
+                slug={selectedProject}
+                eventTitle={eventTitle}
+                eventSubtitle={eventSubtitle}
+                projectExpiry={projectExpiry}
+                photoCount={projectPhotos.length}
+                onTitleSubtitleSync={(syncedTitle, syncedSubtitle) => {
+                  setEventTitle(syncedTitle);
+                  setEventSubtitle(syncedSubtitle);
+                  setProjectsSummary((prev) =>
+                    prev
+                      ? prev.map((p) =>
+                          p.slug === selectedProject
+                            ? { ...p, title: syncedTitle || p.slug, subtitle: syncedSubtitle }
+                            : p
+                        )
+                      : prev
+                  );
+                }}
+                onQuickExtend2Months={quickExtend2Months}
+                onCinemaStatusChange={({ enabled, cinemaUrl }) => {
+                  setProjectsSummary((prev) =>
+                    prev
+                      ? prev.map((p) =>
+                          p.slug === selectedProject
+                            ? { ...p, has_cinema_v2: enabled, cinema_url: cinemaUrl || p.cinema_url }
+                            : p
+                        )
+                      : prev
+                  );
+                }}
+              />
+
               {/* === СЕТКА ФОТОГРАФИЙ === */}
-              {projectPhotos.length === 0 ? (
+              {isLoadingProjectPhotos ? (
                 <div className="text-center py-20 text-gray-500">Loading images...</div>
+              ) : projectPhotos.length === 0 ? (
+                <div className="bg-[#0a0a0a] border border-white/10 rounded-sm py-14 px-6 text-center">
+                  <div className="mx-auto mb-3 w-10 h-10 rounded-full border border-white/10 bg-white/[0.03] flex items-center justify-center text-gray-500">
+                    <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 10.5l4.72-4.72a.75.75 0 011.28.53v11.38a.75.75 0 01-1.28.53l-4.72-4.72M4.5 18.75h9a2.25 2.25 0 002.25-2.25v-9a2.25 2.25 0 00-2.25-2.25h-9A2.25 2.25 0 002.25 7.5v9a2.25 2.25 0 002.25 2.25z" />
+                    </svg>
+                  </div>
+                  <p className="font-cinzel text-sm text-gray-300 uppercase tracking-widest">
+                    Видео-проект: фотографии не загружены
+                  </p>
+                  <p className="text-xs text-gray-500 font-mono mt-1.5">
+                    Управление видео-частью доступно выше в пульте Luxury Cinema v2.
+                  </p>
+                </div>
               ) : (
                 <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-5 gap-4">
                   {projectPhotos.map((photo) => {
@@ -2782,6 +3204,20 @@ export default function StudioAdminPage() {
             </motion.div>
           )}
         </AnimatePresence>
+
+        {/* === МОДАЛЬНОЕ ОКНО СОЗДАНИЯ НОВОГО STANDALONE CINEMA-ПРОЕКТА === */}
+        <CreateCinemaProjectModal
+          isOpen={showCreateCinemaModal}
+          onClose={() => setShowCreateCinemaModal(false)}
+          onCreated={(createdSlug) => {
+            setShowCreateCinemaModal(false);
+            const pwd = sessionStorage.getItem('super_admin_pwd');
+            if (pwd) {
+              fetchDashboardData(pwd);
+            }
+            openProject(createdSlug);
+          }}
+        />
       </main>
     </div>
   );

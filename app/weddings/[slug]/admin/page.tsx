@@ -43,7 +43,8 @@ const translations = {
     sendReceipt: "Envoyer le reçu sur WhatsApp",
     whatsappMsg: "Bonjour ! Je souhaite prolonger le projet {slug} pour {plan}. Le reçu de {price}€ est en pièce jointe.",
     paymentSuccessTitle: "Paiement réussi",
-    paymentSuccessDesc: "L'accès à votre galerie a été prolongé avec succès."
+    paymentSuccessDesc: "L'accès à votre galerie a été prolongé avec succès.",
+    unifiedArchiveNote: "Valable pour l'ensemble de votre archive : Galerie Photo + Cinéma"
   },
   en: {
     downloadAll: "Download all photos",
@@ -71,7 +72,8 @@ const translations = {
     sendReceipt: "Send receipt via WhatsApp",
     whatsappMsg: "Hello! I want to extend the project {slug} for {plan}. The receipt for {price}€ is attached.",
     paymentSuccessTitle: "Payment Successful",
-    paymentSuccessDesc: "Access to your gallery has been successfully extended."
+    paymentSuccessDesc: "Access to your gallery has been successfully extended.",
+    unifiedArchiveNote: "Applies to your complete archive: Photo Gallery + Cinema"
   },
   ru: {
     downloadAll: "Скачать все фото",
@@ -99,7 +101,8 @@ const translations = {
     sendReceipt: "Отправить чек в WhatsApp",
     whatsappMsg: "Здравствуйте! Я хочу продлить проект {slug} на {plan}. Квитанция об оплате на {price}€ в приложении.",
     paymentSuccessTitle: "Оплата успешна",
-    paymentSuccessDesc: "Доступ к вашей галерее был успешно продлен."
+    paymentSuccessDesc: "Доступ к вашей галерее был успешно продлен.",
+    unifiedArchiveNote: "Распространяется на весь архив: Фотогалерея + Кинозал"
   }
 } as const;
 
@@ -117,6 +120,7 @@ const [stats, setStats] = useState({ scans: 0, downloads: 0, shares: 0, save_all
   const [expiresAt, setExpiresAt] = useState<string | null>(null);
   const [guestClusters, setGuestClusters] = useState<any>(null);
   const [cinemaClipUrl, setCinemaClipUrl] = useState<string | undefined>(undefined); // <-- ДОБАВЛЕНО ДЛЯ КИНОЗАЛА
+  const [cinemaUrl, setCinemaUrl] = useState<string | undefined>(undefined);
   const [showPaymentModal, setShowPaymentModal] = useState(false);
   const [processingPlan, setProcessingPlan] = useState<number | null>(null); // Хранит месяцы тарифа, который сейчас грузится
   const [showSuccessPayment, setShowSuccessPayment] = useState(false); // <-- ДЛЯ ПРЕМИУМ УВЕДОМЛЕНИЯ
@@ -209,6 +213,7 @@ const [stats, setStats] = useState({ scans: 0, downloads: 0, shares: 0, save_all
           setExpiresAt(data.expires_at);
           setGuestClusters(data.guest_clusters);
           if (data.cinema_clip_url) setCinemaClipUrl(data.cinema_clip_url); // <-- ДОБАВЛЕНО ДЛЯ КИНОЗАЛА
+          if (data.cinema_url) setCinemaUrl(data.cinema_url);
 
           // === 🛡 ФИКС GHOST LOCK: СИНХРОНИЗАЦИЯ LOCALSTORAGE ===
           // Обновляем дату в памяти после Stripe Webhook, чтобы сборщик мусора не удалил проект!
@@ -259,6 +264,8 @@ const [stats, setStats] = useState({ scans: 0, downloads: 0, shares: 0, save_all
       setProcessingPlan(null);
     }
   };
+
+  const hasCinemaAccess = Boolean(cinemaUrl?.trim() || cinemaClipUrl?.trim());
 
   if (isLoading) {
     return (
@@ -460,6 +467,7 @@ const [stats, setStats] = useState({ scans: 0, downloads: 0, shares: 0, save_all
           isVip={true} 
           currentLanguage={language} 
           guestClusters={guestClusters}
+          cinemaUrl={cinemaUrl}
           cinemaClipUrl={cinemaClipUrl}
           
           // === Передаём управление Lightbox и фильтром по гостю ===
@@ -602,7 +610,7 @@ const [stats, setStats] = useState({ scans: 0, downloads: 0, shares: 0, save_all
               {/* Блик на фоне */}
               <div className="absolute -top-20 -left-20 w-40 h-40 bg-lux-gold/10 rounded-full blur-3xl pointer-events-none" />
 
-              <div className="flex justify-between items-start mb-8 relative z-10">
+              <div className={`flex justify-between items-start relative z-10 ${hasCinemaAccess ? 'mb-3' : 'mb-8'}`}>
                 <h2 className="font-cinzel text-xl md:text-2xl text-lux-gold uppercase tracking-widest leading-snug">
                   {t.paymentTitle}
                 </h2>
@@ -615,6 +623,17 @@ const [stats, setStats] = useState({ scans: 0, downloads: 0, shares: 0, save_all
                   </svg>
                 </button>
               </div>
+
+              {hasCinemaAccess && (
+                <div className="mb-6 flex items-center gap-2 rounded-xl border border-lux-gold/25 bg-lux-gold/[0.06] px-3.5 py-2.5 relative z-10">
+                  <svg className="w-4 h-4 text-lux-gold flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.6} aria-hidden="true">
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M4.5 12.75l6 6 9-13.5" />
+                  </svg>
+                  <p className="font-montserrat text-[11px] text-gray-200 leading-snug">
+                    {t.unifiedArchiveNote}
+                  </p>
+                </div>
+              )}
 
               <div className="space-y-4 relative z-10">
                 <p className="text-gray-400 text-xs mb-6 uppercase tracking-wider font-mono text-center">
