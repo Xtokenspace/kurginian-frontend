@@ -611,6 +611,21 @@ export default function CinemaClient({ slug, initialMeta }: CinemaClientProps) {
     };
   }, []);
 
+  // Sync html & body background with Cinema canvas (#0D0D0F) to prevent #050505 bleed on overscroll/tile compositing
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const htmlEl = document.documentElement;
+    const bodyEl = document.body;
+    const prevHtmlBg = htmlEl.style.backgroundColor;
+    const prevBodyBg = bodyEl.style.backgroundColor;
+    htmlEl.style.backgroundColor = '#0D0D0F';
+    bodyEl.style.backgroundColor = '#0D0D0F';
+    return () => {
+      htmlEl.style.backgroundColor = prevHtmlBg;
+      bodyEl.style.backgroundColor = prevBodyBg;
+    };
+  }, []);
+
   // Restore ONLY explicit user-chosen cinema language (never browser navigator.language)
   useEffect(() => {
     try {
@@ -1298,13 +1313,13 @@ export default function CinemaClient({ slug, initialMeta }: CinemaClientProps) {
   const fullExpiryLabel = formatDateReadable(meta.expires_at, t.locale, false);
 
   return (
-    <div className="min-h-[100dvh] bg-[#0D0D0F] text-[#F4F1EA] selection:bg-[#D4AF37]/30 selection:text-[#F4F1EA]">
+    <div className="min-h-[100svh] md:min-h-[100dvh] bg-[#0D0D0F] text-[#F4F1EA] selection:bg-[#D4AF37]/30 selection:text-[#F4F1EA]">
       {/* ====================================================================
-          SECTION 1: HERO (min-h-[100dvh]) + WEIGHTLESS TOP BAR
+          SECTION 1: HERO (min-h-[100svh] mobile-stable) + WEIGHTLESS TOP BAR
           ==================================================================== */}
-      <section className="relative min-h-[100dvh] w-full flex flex-col justify-between overflow-hidden">
+      <section className="relative isolate min-h-[100svh] md:min-h-[100dvh] w-full flex flex-col justify-between overflow-hidden bg-[#0D0D0F]">
         {/* Background Media */}
-        <div className="absolute inset-0 z-0 overflow-hidden bg-[#0D0D0F]">
+        <div className="absolute -inset-x-[2px] -bottom-[2px] top-0 z-0 overflow-hidden bg-[#0D0D0F]">
           {cinemaV2.hero_loop_url ? (
             <video
               autoPlay
@@ -1313,24 +1328,36 @@ export default function CinemaClient({ slug, initialMeta }: CinemaClientProps) {
               playsInline
               poster={heroPoster || undefined}
               src={cinemaV2.hero_loop_url}
-              className="w-full h-full object-cover opacity-80"
+              style={{ backfaceVisibility: 'hidden', WebkitBackfaceVisibility: 'hidden' }}
+              className="w-full h-full object-cover opacity-80 transform-gpu"
             />
           ) : heroPoster ? (
             <motion.img
               src={heroPoster}
               alt={meta.title}
-              initial={prefersReducedMotion ? false : { scale: 1.0 }}
-              animate={prefersReducedMotion ? undefined : { scale: 1.07 }}
+              initial={prefersReducedMotion ? false : { scale: 1.02 }}
+              animate={prefersReducedMotion ? undefined : { scale: 1.08 }}
               transition={{ duration: 26, ease: 'linear', repeat: Infinity, repeatType: 'reverse' }}
-              className="w-full h-full object-cover opacity-80 will-change-transform"
+              style={{ backfaceVisibility: 'hidden', WebkitBackfaceVisibility: 'hidden' }}
+              className="w-full h-full object-cover opacity-80 will-change-transform transform-gpu"
             />
           ) : (
             <div className="w-full h-full bg-gradient-to-b from-[#171619] to-[#0D0D0F]" />
           )}
 
-          {/* Soft cinematic scrim fading cleanly into #0D0D0F */}
-          <div className="absolute inset-0 bg-gradient-to-b from-black/55 via-black/20 to-[#0D0D0F]" />
-          <div className="absolute inset-x-0 bottom-0 h-56 bg-gradient-to-t from-[#0D0D0F] via-[#0D0D0F]/80 to-transparent" />
+          {/* Soft cinematic scrim ending in solid #0D0D0F across the bottom 8% + subpixel bleed */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -inset-x-[2px] -bottom-[2px] top-0"
+            style={{
+              background:
+                'linear-gradient(to bottom, rgba(0, 0, 0, 0.55) 0%, rgba(0, 0, 0, 0.18) 42%, rgba(13, 13, 15, 0.72) 76%, #0D0D0F 92%, #0D0D0F 100%)',
+            }}
+          />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -inset-x-[2px] -bottom-[2px] h-1 bg-[#0D0D0F]"
+          />
         </div>
 
         {/* Weightless Top Bar */}
@@ -1447,13 +1474,14 @@ export default function CinemaClient({ slug, initialMeta }: CinemaClientProps) {
       {showMainFilmSection && (
         <section
           id="le-film"
-          className="scroll-mt-8 px-5 sm:px-8 pt-16 sm:pt-24 pb-20 sm:pb-28 max-w-5xl mx-auto"
+          className="relative z-10 -mt-[2px] w-full bg-[#0D0D0F] scroll-mt-8 px-5 sm:px-8 pt-16 sm:pt-24 pb-20 sm:pb-28"
         >
           <motion.div
             initial={prefersReducedMotion ? false : { opacity: 0, y: 22 }}
             whileInView={{ opacity: 1, y: 0 }}
             viewport={{ once: true, amount: 0.2 }}
             transition={{ duration: 0.85, ease: [0.22, 1, 0.36, 1] }}
+            className="max-w-5xl mx-auto"
           >
             {hasMainFilmContent ? (
               <>
@@ -1595,7 +1623,9 @@ export default function CinemaClient({ slug, initialMeta }: CinemaClientProps) {
         <section
           id="reels"
           className={`scroll-mt-8 px-5 sm:px-8 py-16 sm:py-24 ${
-            showMainFilmSection ? 'border-t border-white/[0.06]' : ''
+            showMainFilmSection
+              ? 'border-t border-white/[0.06]'
+              : 'relative z-10 -mt-[2px] bg-[#0D0D0F]'
           }`}
         >
           <div className="max-w-6xl mx-auto">
@@ -1741,7 +1771,9 @@ export default function CinemaClient({ slug, initialMeta }: CinemaClientProps) {
         <section
           id="full-film"
           className={`scroll-mt-8 px-5 sm:px-8 py-16 sm:py-24 ${
-            showMainFilmSection || hasReels ? 'border-t border-white/[0.06]' : ''
+            showMainFilmSection || hasReels
+              ? 'border-t border-white/[0.06]'
+              : 'relative z-10 -mt-[2px] bg-[#0D0D0F]'
           }`}
         >
           <motion.div
