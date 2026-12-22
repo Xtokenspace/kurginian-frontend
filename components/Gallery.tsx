@@ -83,6 +83,15 @@ const translations = {
     zipSuccessTitle: "Archive Téléchargée",
     zipSuccessDesc: "Toutes les photos sont regroupées dans un seul fichier. Retrouvez-le dans l'application « Fichiers » (Téléchargements) de votre téléphone. Touchez-le pour l'extraire.",
     zipSuccessBtn: "Compris",
+    zipPartsTitle: "Télécharger la collection",
+    zipPartsDesc: "{total} photos · Divisée en {count} parties optimisées pour un téléchargement rapide et fiable sur téléphone et ordinateur.",
+    zipPartLabel: "Partie",
+    zipPhotosRange: "Photos",
+    zipPhotosUnit: "photos",
+    zipPartDownload: "Télécharger",
+    zipPartDownloaded: "Téléchargée",
+    zipPartsCounter: "Téléchargées :",
+    zipPartsClose: "Fermer",
     // --- Кинозал ---
     cinemaBtn: "Le Film & Cinéma"
   },
@@ -121,6 +130,15 @@ const translations = {
     zipSuccessTitle: "Archive Downloaded",
     zipSuccessDesc: "All photos are packed into a single file. Find it in your 'Files' app (Downloads) on your phone. Tap it to unzip.",
     zipSuccessBtn: "Got it",
+    zipPartsTitle: "Download collection",
+    zipPartsDesc: "{total} photos · Split into {count} optimized parts for fast, reliable downloads on phone and computer.",
+    zipPartLabel: "Part",
+    zipPhotosRange: "Photos",
+    zipPhotosUnit: "photos",
+    zipPartDownload: "Download",
+    zipPartDownloaded: "Downloaded",
+    zipPartsCounter: "Downloaded:",
+    zipPartsClose: "Close",
     // --- Кинозал ---
     cinemaBtn: "Wedding Cinema"
   },
@@ -159,6 +177,15 @@ const translations = {
     zipSuccessTitle: "Архив Загружен",
     zipSuccessDesc: "Все фотографии упакованы в один файл для экономии памяти. Вы найдете его в приложении «Файлы» (Загрузки) на вашем телефоне. Нажмите на него, чтобы распаковать.",
     zipSuccessBtn: "Понятно",
+    zipPartsTitle: "Скачать коллекцию",
+    zipPartsDesc: "{total} фото · Разбито на {count} оптимизированных частей для быстрой и надёжной загрузки на телефон и компьютер.",
+    zipPartLabel: "Часть",
+    zipPhotosRange: "Фото",
+    zipPhotosUnit: "фото",
+    zipPartDownload: "Скачать",
+    zipPartDownloaded: "Скачано",
+    zipPartsCounter: "Скачано:",
+    zipPartsClose: "Закрыть",
     // --- Кинозал ---
     cinemaBtn: "Свадебный Кинозал"
   }
@@ -1599,16 +1626,32 @@ export default function Gallery({
     }
   };
 
-  // === УЛУЧШЕННАЯ ФУНКЦИЯ СОХРАНЕНИЯ С PROGRESS BAR ===
+  // === УЛУЧШЕННАЯ ФУНКЦИЯ СОХРАНЕНИЯ С PROGRESS BAR И РАЗБИВКОЙ НА ЧАСТИ ===
+  const ZIP_CHUNK_SIZE = 350;
   const [isSaving, setIsSaving] = useState(false);
   const [saveProgress, setSaveProgress] = useState(0);
+  const [zipPartsModal, setZipPartsModal] = useState<{
+    batchKey: string;
+    totalPhotos: number;
+    parts: Array<{
+      partIndex: number;
+      totalParts: number;
+      startNum: number;
+      endNum: number;
+      photos: MatchedPhoto[];
+    }>;
+  } | null>(null);
+  const [activeZipPart, setActiveZipPart] = useState<number | null>(null);
+  const [activeZipPartProgress, setActiveZipPartProgress] = useState(0);
+  const [downloadedZipParts, setDownloadedZipParts] = useState<Record<number, boolean>>({});
+  const lastZipBatchKeyRef = useRef<string>('');
   const wakeLockRef = useRef<any>(null); // Хранилище блокировки экрана
 
   // ИСПРАВЛЕНО: Защита WakeLock от сворачивания браузера (iOS/Android сбрасывают его).
   // Если юзер ответил в WhatsApp и вернулся, мы заново запрещаем экрану гаснуть.
   useEffect(() => {
     const handleVisibilityChange = async () => {
-      if (document.visibilityState === 'visible' && isSaving && 'wakeLock' in navigator) {
+      if (document.visibilityState === 'visible' && (isSaving || activeZipPart !== null) && 'wakeLock' in navigator) {
         try {
           wakeLockRef.current = await (navigator as any).wakeLock.request('screen');
         } catch (err) {
@@ -1618,7 +1661,7 @@ export default function Gallery({
     };
     document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
-  }, [isSaving]);
+  }, [isSaving, activeZipPart]);
 
   // === SMART SCROLL-TO-TOP PILL ===
   const [showScrollTop, setShowScrollTop] = useState(false);
@@ -1648,11 +1691,25 @@ export default function Gallery({
     setShowScrollTop(false);
   };
 
-  // ПРИНИМАЕТ targetPhotos, чтобы можно было скачать либо всё, либо только фото гостя
-  const handleSaveAll = async (targetPhotos: MatchedPhoto[]) => {
-    if (isSaving) return;
-    setIsSaving(true);
-    setSaveProgress(0);
+  const releaseWakeLockSafely = async () => {
+    const activeLock = wakeLockRef.current;
+    wakeLockRef.current = null;
+    if (activeLock && typeof activeLock.release === 'function') {
+      try {
+        await activeLock.release();
+      } catch (err) {
+        console.warn("Wake Lock release failed:", err);
+      }
+    }
+  };
+
+  // Внутренняя функция скачивания одного ZIP-тома (<= 350 фото)
+  const downloadZipBatch = async (
+    batchPhotos: MatchedPhoto[],
+    partIndex?: number,
+    totalParts?: number,
+    onProgress?: (p: number) => void
+  ): Promise<boolean> => {
     triggerVibration([50, 30, 50]);
     trackAction('save_all');
 
@@ -1665,22 +1722,33 @@ export default function Gallery({
       console.warn("Wake Lock failed:", err);
     }
 
-    // 🔥 ИМИТАЦИЯ ПРОГРЕССА (Smart UX)
+    // Имитация прогресса сборки на сервере
+    let progressValue = 0;
+    onProgress?.(0);
     const progressInterval = setInterval(() => {
-      setSaveProgress((prev) => {
-        const step = Math.floor(Math.random() * 10) + 5; 
-        const next = prev + step;
-        return next > 90 ? 90 : next; 
-      });
+      const step = Math.floor(Math.random() * 10) + 5;
+      progressValue = Math.min(90, progressValue + step);
+      onProgress?.(progressValue);
     }, 300);
 
     try {
       const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
-      
+      const requestBody: {
+        filenames: string[];
+        part_index?: number;
+        total_parts?: number;
+      } = {
+        filenames: batchPhotos.map(p => p.filename),
+      };
+      if (typeof partIndex === 'number' && typeof totalParts === 'number') {
+        requestBody.part_index = partIndex;
+        requestBody.total_parts = totalParts;
+      }
+
       const response = await fetch(`${apiUrl}/api/weddings/${slug}/generate-zip`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ filenames: targetPhotos.map(p => p.filename) })
+        body: JSON.stringify(requestBody)
       });
 
       if (!response.ok) throw new Error("ZIP generation failed");
@@ -1688,42 +1756,124 @@ export default function Gallery({
       if (!data.url) throw new Error("No URL in response");
 
       clearInterval(progressInterval);
-      setSaveProgress(100); // 100% успех
+      onProgress?.(100);
 
-      setTimeout(() => {
-        const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
-        if (isMobile) {
-          window.location.href = data.url;
-        } else {
-          const link = document.createElement('a');
-          link.href = data.url;
-          link.download = `KURGINIAN_${slug.toUpperCase()}_PHOTOS.zip`;
-          document.body.appendChild(link);
-          link.click();
-          document.body.removeChild(link);
-        }
-        setIsSaving(false);
-        setSaveProgress(0);
-        if (wakeLockRef.current) { wakeLockRef.current.release(); wakeLockRef.current = null; }
-        
-        // === APPLE UX: ПРЕМИУМ-ПОДСКАЗКА ОБ АРХИВЕ (Вызываем через секунду после старта скачивания) ===
-        setTimeout(() => setShowZipSuccess(true), 800);
-      }, 500);
+      const fallbackFilename =
+        typeof partIndex === 'number' && typeof totalParts === 'number' && totalParts > 1
+          ? `KURGINIAN_${slug.toUpperCase()}_Part_${partIndex}_of_${totalParts}.zip`
+          : `KURGINIAN_${slug.toUpperCase()}_PHOTOS.zip`;
+      const downloadName = String(data.filename || fallbackFilename);
 
+      await new Promise<void>((resolve) => {
+        setTimeout(() => {
+          const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
+          if (isMobile) {
+            try {
+              const link = document.createElement('a');
+              link.href = data.url;
+              link.target = '_top';
+              link.rel = 'noopener noreferrer';
+              link.download = downloadName;
+              document.body.appendChild(link);
+              link.click();
+              document.body.removeChild(link);
+            } catch {
+              window.location.href = data.url;
+            }
+          } else {
+            const link = document.createElement('a');
+            link.href = data.url;
+            link.rel = 'noopener noreferrer';
+            link.download = downloadName;
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+          }
+          resolve();
+        }, 450);
+      });
+
+      await releaseWakeLockSafely();
+      return true;
     } catch (err) {
       clearInterval(progressInterval);
-      if (wakeLockRef.current) { wakeLockRef.current.release(); wakeLockRef.current = null; }
-      clearInterval(progressInterval);
+      await releaseWakeLockSafely();
       console.error("Save all failed:", err);
-      const msg = language === 'ru' 
-        ? 'Ошибка скачивания архива. Попробуйте позже или скачайте фото по одному.' 
-        : language === 'en' 
-        ? 'Archive download error. Please try again or download photos individually.' 
+      const msg = language === 'ru'
+        ? 'Ошибка скачивания архива. Попробуйте позже или скачайте фото по одному.'
+        : language === 'en'
+        ? 'Archive download error. Please try again or download photos individually.'
         : 'Erreur de téléchargement. Veuillez réessayer ou télécharger les photos une par une.';
       alert(msg);
-      setIsSaving(false);
-      setSaveProgress(0);
+      return false;
     }
+  };
+
+  // ПРИНИМАЕТ targetPhotos, чтобы можно было скачать либо всё, либо только фото гостя
+  const handleSaveAll = async (targetPhotos: MatchedPhoto[]) => {
+    if (isSaving || activeZipPart !== null || targetPhotos.length === 0) return;
+
+    // Если фотографий больше 350 — открываем премиальную шторку выбора оптимизированных частей
+    if (targetPhotos.length > ZIP_CHUNK_SIZE) {
+      triggerVibration(15);
+      const totalParts = Math.ceil(targetPhotos.length / ZIP_CHUNK_SIZE);
+      const parts = Array.from({ length: totalParts }, (_, idx) => {
+        const startIdx = idx * ZIP_CHUNK_SIZE;
+        const slice = targetPhotos.slice(startIdx, startIdx + ZIP_CHUNK_SIZE);
+        return {
+          partIndex: idx + 1,
+          totalParts,
+          startNum: startIdx + 1,
+          endNum: startIdx + slice.length,
+          photos: slice,
+        };
+      });
+      const batchKey = `${slug}:${targetPhotos.length}:${targetPhotos[0]?.filename || ''}:${targetPhotos[targetPhotos.length - 1]?.filename || ''}`;
+      if (lastZipBatchKeyRef.current !== batchKey) {
+        lastZipBatchKeyRef.current = batchKey;
+        setDownloadedZipParts({});
+      }
+      setActiveZipPart(null);
+      setActiveZipPartProgress(0);
+      setZipPartsModal({
+        batchKey,
+        totalPhotos: targetPhotos.length,
+        parts,
+      });
+      return;
+    }
+
+    // <= 350 фото: моментальное скачивание в 1 клик как раньше
+    setIsSaving(true);
+    setSaveProgress(0);
+    const ok = await downloadZipBatch(targetPhotos, undefined, undefined, setSaveProgress);
+    setIsSaving(false);
+    setSaveProgress(0);
+    if (ok) {
+      // Премиум-подсказка об архиве через секунду после старта скачивания
+      setTimeout(() => setShowZipSuccess(true), 800);
+    }
+  };
+
+  const handleDownloadZipPart = async (part: {
+    partIndex: number;
+    totalParts: number;
+    photos: MatchedPhoto[];
+  }) => {
+    if (activeZipPart !== null || isSaving) return;
+    setActiveZipPart(part.partIndex);
+    setActiveZipPartProgress(0);
+    const ok = await downloadZipBatch(
+      part.photos,
+      part.partIndex,
+      part.totalParts,
+      setActiveZipPartProgress
+    );
+    if (ok) {
+      setDownloadedZipParts((prev) => ({ ...prev, [part.partIndex]: true }));
+    }
+    setActiveZipPart(null);
+    setActiveZipPartProgress(0);
   };
 
   // === HISTORY API: Умный перехват кнопки Назад ===
@@ -3479,6 +3629,155 @@ export default function Gallery({
             </svg>
             <span className="text-[10px] md:text-xs font-bold uppercase tracking-widest">{language === 'ru' ? 'Наверх' : language === 'fr' ? 'Haut' : 'Top'}</span>
           </motion.button>
+        )}
+      </AnimatePresence>
+
+      {/* === ПРЕМИУМ-ШТОРКА ВЫБОРА ЧАСТЕЙ ZIP-АРХИВА (> 350 ФОТО) === */}
+      <AnimatePresence>
+        {zipPartsModal && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-[245] bg-black/80 backdrop-blur-md flex items-end sm:items-center justify-center sm:p-4"
+            onClick={() => {
+              if (activeZipPart === null) setZipPartsModal(null);
+            }}
+          >
+            <motion.div
+              initial={{ opacity: 0, y: 28, scale: 0.98 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 28, scale: 0.98 }}
+              transition={{ duration: 0.25, ease: 'easeOut' }}
+              className="w-full sm:max-w-md bg-[#0a0a0a] border-t sm:border border-lux-gold/30 rounded-t-3xl sm:rounded-2xl shadow-gold-glow overflow-hidden flex flex-col max-h-[88vh]"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Индикатор свайпа на мобильном */}
+              <div className="sm:hidden flex justify-center pt-3 pb-1">
+                <div className="w-10 h-1 rounded-full bg-white/15" />
+              </div>
+
+              {/* Шапка шторки */}
+              <div className="px-6 pt-5 pb-4 border-b border-white/10">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-10 h-10 rounded-full bg-lux-gold/10 border border-lux-gold/30 flex items-center justify-center text-lux-gold shrink-0">
+                      <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.6}>
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M20.25 7.5l-.625 10.632a2.25 2.25 0 01-2.247 2.118H6.622a2.25 2.25 0 01-2.247-2.118L3.75 7.5m8.25 3v6.75m0 0l-3-3m3 3l3-3M3.375 7.5h17.25c.621 0 1.125-.504 1.125-1.125v-1.5c0-.621-.504-1.125-1.125-1.125H3.375c-.621 0-1.125.504-1.125 1.125v1.5c0 .621.504 1.125 1.125 1.125z" />
+                      </svg>
+                    </div>
+                    <h3 className="font-cinzel text-base sm:text-lg text-lux-gold uppercase tracking-widest leading-snug">
+                      {t.zipPartsTitle}
+                    </h3>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={activeZipPart !== null}
+                    onClick={() => setZipPartsModal(null)}
+                    aria-label={t.zipPartsClose}
+                    className="p-1.5 rounded-full text-gray-500 hover:text-white hover:bg-white/5 transition-colors disabled:opacity-30"
+                  >
+                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                    </svg>
+                  </button>
+                </div>
+
+                <p className="mt-3 text-xs text-gray-400 font-montserrat leading-relaxed">
+                  {t.zipPartsDesc
+                    .replace('{total}', String(zipPartsModal.totalPhotos))
+                    .replace('{count}', String(zipPartsModal.parts.length))}
+                </p>
+              </div>
+
+              {/* Список оптимизированных частей */}
+              <div className="px-5 py-4 space-y-2.5 overflow-y-auto">
+                {zipPartsModal.parts.map((part) => {
+                  const isBuildingThis = activeZipPart === part.partIndex;
+                  const isBusyOther = activeZipPart !== null && !isBuildingThis;
+                  const isDone = Boolean(downloadedZipParts[part.partIndex]);
+
+                  return (
+                    <button
+                      key={part.partIndex}
+                      type="button"
+                      disabled={isBusyOther || isBuildingThis}
+                      onClick={() => handleDownloadZipPart(part)}
+                      className={`relative w-full overflow-hidden rounded-xl border px-4 py-3.5 text-left transition-all duration-300 flex items-center justify-between gap-3 ${
+                        isBuildingThis
+                          ? 'bg-[#111] border-lux-gold/60 shadow-[0_0_20px_rgba(212,175,55,0.14)]'
+                          : isDone
+                            ? 'bg-lux-gold/[0.06] border-lux-gold/35 hover:border-lux-gold/70 active:scale-[0.99]'
+                            : 'bg-white/[0.03] border-white/10 hover:border-lux-gold/45 hover:bg-white/[0.05] active:scale-[0.99]'
+                      } disabled:opacity-45`}
+                    >
+                      {isBuildingThis && (
+                        <div
+                          className="absolute inset-y-0 left-0 bg-lux-gold/12 transition-all duration-300 pointer-events-none"
+                          style={{ width: `${activeZipPartProgress}%` }}
+                        />
+                      )}
+
+                      <div className="relative z-10 min-w-0">
+                        <div className="font-cinzel text-xs sm:text-sm text-white tracking-wider">
+                          {t.zipPartLabel} {part.partIndex} / {part.totalParts}
+                        </div>
+                        <div className="mt-0.5 font-montserrat text-[11px] text-gray-400">
+                          {t.zipPhotosRange} {part.startNum} – {part.endNum}{' '}
+                          <span className="text-gray-500">
+                            ({part.photos.length} {t.zipPhotosUnit})
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="relative z-10 shrink-0">
+                        {isBuildingThis ? (
+                          <span className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-lux-gold/15 border border-lux-gold/40 text-lux-gold font-montserrat text-[10px] font-bold uppercase tracking-widest">
+                            <span className="w-3.5 h-3.5 border-2 border-lux-gold/30 border-t-lux-gold rounded-full animate-spin" />
+                            <span>{activeZipPartProgress}%</span>
+                          </span>
+                        ) : isDone ? (
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-lux-gold/15 border border-lux-gold/45 text-lux-gold font-montserrat text-[10px] font-bold uppercase tracking-wider">
+                            <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.4}>
+                              <path strokeLinecap="round" strokeLinejoin="round" d="M4.5 12.75l6 6 9-13.5" />
+                            </svg>
+                            <span>{t.zipPartDownloaded}</span>
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/[0.05] border border-white/15 text-gray-200 font-montserrat text-[10px] font-semibold uppercase tracking-wider">
+                            <svg className="w-3.5 h-3.5 text-lux-gold" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+                              <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5M16.5 12L12 16.5m0 0L7.5 12m4.5 4.5V3" />
+                            </svg>
+                            <span>{t.zipPartDownload}</span>
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Нижняя панель со счётчиком скачанных частей */}
+              <div className="px-6 py-4 border-t border-white/10 bg-[#080808] flex items-center justify-between gap-4">
+                <div className="font-montserrat text-xs text-gray-400">
+                  <span>{t.zipPartsCounter} </span>
+                  <span className="text-lux-gold font-semibold">
+                    {Object.values(downloadedZipParts).filter(Boolean).length} / {zipPartsModal.parts.length}
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={activeZipPart !== null}
+                  onClick={() => setZipPartsModal(null)}
+                  className="px-5 py-2.5 bg-white/5 hover:bg-lux-gold hover:text-black border border-white/15 hover:border-lux-gold text-gray-200 font-montserrat text-[11px] font-bold uppercase tracking-widest rounded-lg transition-all disabled:opacity-35"
+                >
+                  {t.zipPartsClose}
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
         )}
       </AnimatePresence>
 
